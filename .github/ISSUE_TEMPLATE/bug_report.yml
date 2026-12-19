@@ -1,0 +1,73 @@
+name: "Bug 反馈"
+description: "报告一个可复现的问题或错误"
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量把信息填写完整，方便定位问题。提交前请先搜索已有 Issue，确认不是重复问题。
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: "问题描述"
+      description: "发生了什么？你期望发生什么？"
+      placeholder: "请尽量具体地描述……"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤"
+      placeholder: |
+        1. 打开游戏，选择“单人模式”
+        2. 选择 3 级难度并完成布阵
+        3. ……
+        4. ……
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: "运行方式 / 模式"
+      multiple: true
+      options:
+        - "单人模式（人机对战）"
+        - "双人模式（同一台电脑）"
+        - "联机模式（主机）"
+        - "联机模式（客户端）"
+        - "安装包安装 / 卸载"
+        - "源码运行 / 打包构建"
+        - "其他"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "版本号"
+      placeholder: "例如 1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: "运行环境"
+      placeholder: "例如 Windows 11 / Python 3.13 / pygame 2.6.1 / 安装包版"
+    validations:
+      required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "截图、日志或报错信息"
+      description: "可直接粘贴截图；规则引擎问题可附上触发的走法与局面坐标。"
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前确认"
+      options:
+        - label: "我已搜索过已有 Issue，确认这不是重复问题"
+          required: true

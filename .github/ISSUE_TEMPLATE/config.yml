@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "查看 README 与规则文档"
+    url: "https://github.com/puangxiao/RiverChess"
+    about: "安装方法、操作说明、规则要点与常见问题都在仓库主页。"
+  - name: "下载最新安装包"
+    url: "https://github.com/puangxiao/RiverChess/releases/latest"
+    about: "前往 Releases 页面下载 Windows 安装包。"
