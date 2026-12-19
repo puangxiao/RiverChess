@@ -47,7 +47,7 @@ pip install -r requirements.txt
 python main.py
 ```
 
-也可以直接双击 `启动游戏.bat`（自动以无控制台方式启动），或运行 `python 河岸风云.py`。
+也可以直接双击 `启动游戏.bat`：它会优先启动已打包的 `RiverChess.exe`（发布包），找不到时再检查本机是否有可用的 Python + pygame，两者都没有时会给出明确提示并停留，不再闪退。安装包安装完成后，建议从桌面或开始菜单的“河岸风云”快捷方式启动。
 
 ## 操作说明
 
@@ -95,7 +95,7 @@ python main.py
 河岸风云/
 ├─ main.py                      启动入口（ASCII 文件名，等价于 河岸风云.py）
 ├─ 河岸风云.py                  中文名启动入口
-├─ 启动游戏.bat                 双击启动（自动查找 Python，无控制台窗口）
+├─ 启动游戏.bat                 双击启动（优先打包版；否则校验 Python+pygame，失败给出提示）
 ├─ requirements.txt             Python 依赖
 ├─ game/
 │  ├─ config.py                 棋盘 / 线路 / 设施 / 棋子配置
