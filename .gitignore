@@ -1,0 +1,38 @@
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+
+# ---------- 测试 / 类型检查 / 格式化缓存 ----------
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ---------- 打包与构建产物（发布时上传到 GitHub Releases，不要提交到仓库） ----------
+发布/
+release-assets/
+build/
+dist/
+*.manifest
+*.pkg
+*.toc
+*.pyz
+
+# ---------- 本地工具与临时文件 ----------
+.tools/
+tmp/
+*.tmp
+*.log
+
+# ---------- 编辑器 / 操作系统 ----------
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
