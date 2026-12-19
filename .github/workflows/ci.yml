@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 规则引擎测试（Windows + Python 3.13）
+    runs-on: windows-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 语法与导入检查
+        run: |
+          python -m compileall -q game main.py 河岸风云.py
+          python -c "import os; os.environ['SDL_VIDEODRIVER']='dummy'; os.environ['SDL_AUDIODRIVER']='dummy'; import sys; sys.path.insert(0, 'game'); import config, engine, ai, net, ui; print('imports ok')"
+
+      - name: 运行规则引擎自测
+        run: python game/test_engine.py
