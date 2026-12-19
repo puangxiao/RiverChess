@@ -8,6 +8,7 @@
   4 高级：向前多算一步，会避开对手的吃子/拔旗威胁
   5 大师：深度计算交换得失，并预判对手走后自己的反击机会
 """
+import itertools
 import random
 from config import (COLS, ROWS, GRID_INDEX, FACILITY, death_zone, PIECE_COUNT,
                     setup_allowed, CANNON_BY_ID, MOVABLE, ALL_AIRPORTS)
@@ -40,63 +41,105 @@ LEVEL_CFG = {
 }
 
 
-def ai_setup(side):
-    """生成一套合理的布阵方案 [(kind, node), ...]"""
+def _balanced_nodes(side):
+    """挑出 25 个均衡的布阵格：5 列每列恰好 5 枚，11 行每行 2~3 枚（随机 3 行放 3 枚，其余放 2 枚）。
+
+    这样既能充分随机、每次都不一样，又不会出现所有棋子挤在一两条线上、一侧空荡荡的“偏”布局。
+    """
+    cols = list("abcde" if side == "black" else "fghij")
     allowed = setup_allowed(side)
-    rear = "a" if side == "black" else "j"
-    inner = "b" if side == "black" else "i"
-    plan = []
-    flag = rear + "1"
-    king = rear + "2"
-    mines = [rear + str(r) for r in range(3, 8)]
-    bombs = [inner + "1", inner + "3", inner + "4", inner + "5", inner + "6"]
-    # 特判白方：i 列 i2 是机场不可放，已避开；j 列无设施
-    for n in [flag, king] + mines + bombs:
-        assert n in allowed, (side, n)
-    plan.append(("FLAG", flag))
-    plan.append(("KING", king))
-    for n in mines:
-        plan.append(("MINE", n))
-    for n in bombs:
-        plan.append(("BOMB", n))
-    used = {n for _, n in plan}
-    rest_kinds = []
-    for k, c in PIECE_COUNT.items():
-        if k in ("FLAG", "KING", "MINE", "BOMB"):
-            continue
-        rest_kinds += [k] * c
-    free = [n for n in allowed if n not in used]
-    # 可动棋子优先放在靠中间半区（压迫感），带一点随机
-    enemy_cols = "fghij" if side == "black" else "abcde"
+    for _attempt in range(300):
+        extra_rows = set(random.sample(list(ROWS), 3))
+        need = {r: (3 if r in extra_rows else 2) for r in ROWS}   # 每行需要放几枚
+        order = cols[:]
+        random.shuffle(order)
+        chosen = {}
 
-    def prefer(n):
-        c = n[0]
-        if c in enemy_cols:
-            return 0
-        # 靠近己方前线的列优先
-        return abs(COLS.index(c) - (4 if side == "black" else 5))
+        def backtrack(i):
+            if i == len(order):
+                return True
+            c = order[i]
+            avail = [r for r in ROWS if need[r] > 0 and f"{c}{r}" in allowed]
+            if len(avail) < 5:
+                return False
+            random.shuffle(avail)
+            avail.sort(key=lambda r: -need[r])     # 优先填还缺得多的行
+            for combo in itertools.combinations(avail, 5):
+                for r in combo:
+                    need[r] -= 1
+                chosen[c] = combo
+                if backtrack(i + 1):
+                    return True
+                for r in combo:
+                    need[r] += 1
+                chosen.pop(c, None)
+            return False
 
-    free.sort(key=lambda n: (prefer(n), random.random()))
-    chosen = free[:len(rest_kinds)]
-    random.shuffle(rest_kinds)
-    for k, n in zip(rest_kinds, chosen):
-        plan.append((k, n))
-    return plan
+        if backtrack(0):
+            nodes = [f"{c}{r}" for c in cols for r in chosen[c]]
+            if len(nodes) == 25 and len(set(nodes)) == 25 and all(n in allowed for n in nodes):
+                return nodes
+    # 极端兜底（几乎不会走到）：均匀随机抽 25 格，再尽量让各列平均
+    nodes = []
+    for c in cols:
+        pool = [f"{c}{r}" for r in ROWS if f"{c}{r}" in allowed]
+        nodes += random.sample(pool, min(5, len(pool)))
+    rest = [n for n in sorted(allowed) if n not in nodes]
+    random.shuffle(rest)
+    return (nodes + rest)[:25]
 
 
-def _random_setup(side):
-    """新手级 AI：完全随机布阵（仍遵守布阵禁区）"""
-    allowed = list(setup_allowed(side))
-    random.shuffle(allowed)
+def _all_kinds():
     kinds = []
     for k, c in PIECE_COUNT.items():
         kinds += [k] * c
+    return kinds
+
+
+def _keep_key_pieces_back(pairs, side):
+    """随机布阵时把王、旗放到靠后的三列（其余位置完全随机），避免随机到最前排直接送掉。"""
+    pairs = [list(p) for p in pairs]
+    rear = set("abc" if side == "black" else "hij")
+    for idx, (k, n) in enumerate(pairs):
+        if k in ("FLAG", "KING") and n[0] not in rear:
+            cand = [j for j, (k2, n2) in enumerate(pairs)
+                    if n2[0] in rear and k2 not in ("FLAG", "KING")]
+            j = random.choice(cand)
+            pairs[idx][1], pairs[j][1] = pairs[j][1], pairs[idx][1]
+    return [(k, n) for k, n in pairs]
+
+
+def random_setup(side):
+    """均衡随机布阵（玩家点“随机布阵”/新手 AI 用）：
+    25 枚棋子的落点按行列均衡铺开，兵种随机打散，每次点击结果都不一样。"""
+    nodes = _balanced_nodes(side)
+    kinds = _all_kinds()
     random.shuffle(kinds)
-    return list(zip(kinds, allowed[:len(kinds)]))
+    return _keep_key_pieces_back(list(zip(kinds, nodes)), side)
+
+
+def ai_setup(side):
+    """电脑常规布阵：同样按行列均衡铺开，但把旗、王、地雷、炸弹放在靠后三列，能打能守。"""
+    nodes = _balanced_nodes(side)
+    rear = set("abc" if side == "black" else "hij")
+    rear_nodes = [n for n in nodes if n[0] in rear]
+    other_nodes = [n for n in nodes if n[0] not in rear]
+    random.shuffle(rear_nodes)
+    random.shuffle(other_nodes)
+    special = ["FLAG", "KING"] + ["MINE"] * PIECE_COUNT["MINE"] + ["BOMB"] * PIECE_COUNT["BOMB"]
+    special_set = {"FLAG", "KING", "MINE", "BOMB"}
+    mobile = [k for k in _all_kinds() if k not in special_set]
+    random.shuffle(special)
+    random.shuffle(mobile)
+    chosen_rear = rear_nodes[:len(special)]
+    mobile_nodes = other_nodes + rear_nodes[len(special):]
+    pairs = list(zip(special, chosen_rear)) + list(zip(mobile, mobile_nodes))
+    random.shuffle(pairs)
+    return pairs
 
 
 def choose_setup_actions(side, level=3):
-    plan = _random_setup(side) if level <= 1 else ai_setup(side)
+    plan = random_setup(side) if level <= 1 else ai_setup(side)
     return [{"type": "place", "kind": k, "node": n} for k, n in plan]
 
 

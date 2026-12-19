@@ -628,14 +628,14 @@ class App:
             for p in st.pieces:
                 if p["side"] == side and p["node"]:
                     self.net.send({"type": "action", "action": {"type": "unplace", "node": p["node"]}})
-            for k, n in ai_mod.ai_setup(side):
+            for k, n in ai_mod.random_setup(side):
                 self.net.send({"type": "action", "action": {"type": "place", "kind": k, "node": n}})
             self.awaiting = True
             return
         for p in list(st.pieces):
             if p["side"] == side and p["node"]:
                 st.apply({"type": "unplace", "node": p["node"]})
-        for k, n in ai_mod.ai_setup(side):
+        for k, n in ai_mod.random_setup(side):
             st.apply({"type": "place", "kind": k, "node": n})
         self.message = "已随机布阵，可继续调整或点击完成布阵"
 
