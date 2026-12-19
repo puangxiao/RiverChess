@@ -72,7 +72,7 @@ jobs:
           $setup | ForEach-Object { Write-Output "生成: $($_.Name) ($([math]::Round($_.Length / 1MB, 1)) MB)" }
 
       - name: 创建 GitHub Release 并上传安装包
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
