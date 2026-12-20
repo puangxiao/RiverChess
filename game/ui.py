@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import random
+import webbrowser
 import pygame
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -61,6 +62,23 @@ C_DISABLED_TXT = (158, 154, 147)
 
 INIT_W, INIT_H = 900, 656      # 初始窗口尺寸（逻辑画面 1180x860 等比缩小显示，可随时拉伸/最大化）
 
+# 免费组网工具（第三方官方页面；游戏不内置、不代装，由用户自行下载并同意其协议）
+NET_TOOL_NAME = "贝锐蒲公英客户端"
+NET_DOWNLOAD_URL = "https://pgy.oray.com/download"
+NET_TUTORIAL_URL = "https://pgy.oray.com/news/55545.html"
+NET_FW_COMMAND = ('New-NetFirewallRule -DisplayName "RiverChess 50007" -Direction Inbound '
+                  '-Protocol TCP -LocalPort 50007 -Action Allow')
+NET_GUIDE_STEPS = [
+    ("1", "下载并安装客户端",
+     "点击右侧“打开官方下载页”，下载 Windows 版贝锐蒲公英客户端；\n运行安装包，自行勾选同意协议并完成安装。"),
+    ("2", "两台电脑登录同一个账号",
+     "两台电脑都打开蒲公英客户端，注册并登录同一个贝锐账号；\n首次登录会自动创建默认网络。"),
+    ("3", "加入同一网络并记下虚拟 IP",
+     "在客户端确认两台电脑在同一网络，记下主机的“虚拟 IP”。\n常见地址如 10.x.x.x 或 172.x.x.x。"),
+    ("4", "回到游戏输入虚拟 IP 联机",
+     "主机先建房间，客户端输入主机虚拟 IP（可带端口）。\n若连不上，用下方命令放行 50007 端口。"),
+]
+
 # 电脑“思考”时长（秒）：3~5 级先展示思考状态再行动，等级越高思考越久
 AI_THINK_TIME = {1: 0.35, 2: 0.55, 3: 1.3, 4: 2.0, 5: 2.8}
 
@@ -92,6 +110,8 @@ class App:
         self.awaiting = False
         self.running = True
         self.menu_buttons = []
+        self.guide_return = "menu"
+        self.guide_note = ""
 
     def _load_fonts(self):
         path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
@@ -183,6 +203,29 @@ class App:
         r = img.get_rect(center=rect.center)
         self.screen.blit(img, r)
 
+    def draw_soft_button(self, rect, label, font=None, enabled=True):
+        rect = pygame.Rect(rect)
+        font = font or self.f_small
+        if not enabled:
+            pygame.draw.rect(self.screen, C_DISABLED, rect, border_radius=10)
+            txt_col = C_DISABLED_TXT
+        else:
+            hover = rect.collidepoint(self.mouse_pos)
+            bg = (219, 233, 227) if hover else C_ACCENT_SOFT
+            edge = C_ACCENT if hover else C_ACCENT_LINE
+            pygame.draw.rect(self.screen, bg, rect, border_radius=10)
+            pygame.draw.rect(self.screen, edge, rect, width=1, border_radius=10)
+            txt_col = C_ACCENT
+        img = font.render(label, True, txt_col)
+        r = img.get_rect(center=rect.center)
+        self.screen.blit(img, r)
+
+    def add_soft_button(self, key, rect, label, enabled=True, font=None):
+        """浅底细描边按钮：与暖白/墨绿页面协调，适合次级入口。"""
+        rect = pygame.Rect(rect)
+        self.buttons.append((rect, key, enabled))
+        self.draw_soft_button(rect, label, font=font, enabled=enabled)
+
     # ================= 主循环 =================
     def present(self):
         """把 1180x860 的逻辑画面等比缩放铺到可调整大小的窗口中"""
@@ -246,8 +289,8 @@ class App:
         return [
             ("single", "单人模式（人机对战）", "您执白方先手，电脑执黑方；开始前选择 1~5 级难度"),
             ("hotseat", "双人模式（同一台电脑）", "白方先布阵，黑方后布阵，轮流落子"),
-            ("host", "创建联机房间（主机 · 白方）", "同一局域网内，等待对方加入"),
-            ("join", "加入联机房间（客户端 · 黑方）", "输入主机 IP 即可加入对局"),
+            ("host", "创建联机房间（主机 · 白方）", "同一 WiFi 可直接联机；不同 WiFi 请先安装免费组网工具"),
+            ("join", "加入联机房间（客户端 · 黑方）", "输入主机 IP（可带 :50007）；不同 WiFi 请先用免费组网工具"),
         ]
 
     def draw_menu(self):
@@ -286,12 +329,159 @@ class App:
                   qr.centerx, qr.y + 11, center=True)
         self.menu_buttons.append((qr, "quit"))
 
+        # 联机提示 + 免费组网工具入口（浅底细描边，不抢主菜单视觉）
+        notice = pygame.Rect(x0, 664, bw, 64)
+        self.card(notice, fill=C_PANEL, border=C_LINE, radius=14, shadow=False)
+        pygame.draw.rect(self.screen, C_ACCENT_LINE, (notice.x + 14, notice.y + 13, 3, 38), border_radius=2)
+        self.text("只有同一 WiFi 下的两台电脑才能直接联机", self.f_small, C_TEXT, notice.x + 28, notice.y + 9)
+        self.text("不同 WiFi 请先安装免费组网工具，再按软件内指引组网", self.f_tiny, C_SUB,
+                  notice.x + 28, notice.y + 36)
+        guide_rect = pygame.Rect(notice.right - 190, notice.y + 13, 176, 38)
+        hover = guide_rect.collidepoint(self.mouse_pos)
+        bg = (219, 233, 227) if hover else C_ACCENT_SOFT
+        edge = C_ACCENT if hover else C_ACCENT_LINE
+        pygame.draw.rect(self.screen, bg, guide_rect, border_radius=10)
+        pygame.draw.rect(self.screen, edge, guide_rect, width=1, border_radius=10)
+        img = self.f_small.render("安装免费组网工具", True, C_ACCENT)
+        self.screen.blit(img, img.get_rect(center=guide_rect.center))
+        self.menu_buttons.append((guide_rect, "net_guide"))
+
         # 规则速览卡片
-        tip_rect = pygame.Rect(x0, 706, bw, 86)
+        tip_rect = pygame.Rect(x0, 738, bw, 98)
         self.card(tip_rect, fill=C_PANEL, border=None, radius=14, shadow=False)
         tip = ("规则速览：高铁无限行进可转弯 · 铁路无限行进不转弯（到点停一回合）· 高速公路 ≤5 格 · 公路 1 格 ｜ "
                "王无战斗力、可被任何棋子吃；兵可吃后和王 ｜ 拔旗或杀王获胜 ｜ 大本营与营为安全闭锁")
-        self.draw_wrapped(tip, self.f_small, C_SUB, x0 + 22, 720, bw - 44, 25)
+        self.draw_wrapped(tip, self.f_small, C_SUB, x0 + 22, 748, bw - 44, 24)
+
+    # ================= 免费组网工具指引 =================
+    def open_url(self, url):
+        try:
+            webbrowser.open(url)
+            return True
+        except Exception:
+            return False
+
+    def open_net_guide(self, auto_open=True):
+        """进入软件内组网指引；同时由用户本机浏览器打开官方下载页（不内置第三方安装包）。"""
+        if self.scene != "netguide":
+            self.guide_return = self.scene if self.scene in ("menu", "game") else "menu"
+        self.scene = "netguide"
+        self.guide_note = ""
+        if auto_open:
+            self.open_url(NET_DOWNLOAD_URL)
+
+    def leave_net_guide(self):
+        self.scene = self.guide_return if self.guide_return in ("menu", "game") else "menu"
+        if self.scene == "game" and self.state is None:
+            self.scene = "menu"
+
+    def copy_fw_command(self):
+        try:
+            import tkinter as tk
+            r = tk.Tk()
+            r.withdraw()
+            r.clipboard_clear()
+            r.clipboard_append(NET_FW_COMMAND)
+            r.update()
+            r.destroy()
+            self.guide_note = "已复制！请到主机电脑，以管理员身份打开 PowerShell，右键粘贴后回车运行。"
+        except Exception:
+            self.guide_note = "复制失败，请手动选中上方命令复制。"
+
+    def draw_net_guide(self):
+        """免费组网指引页：软件内一步一步说明 + 官方入口按钮。"""
+        s = self.screen
+        s.fill(C_BG)
+        self.menu_buttons = []
+        pygame.draw.rect(s, C_ACCENT, (SW // 2 - 18, 24, 36, 4), border_radius=2)
+        self.text("ONLINE PLAY  ·  FREE LAN GUIDE", self.f_tiny, C_ACCENT, SW // 2, 36, center=True)
+        self.text("不同 WiFi 联机 · 免费组网指引", self.f_h1, C_TEXT, SW // 2, 58, center=True)
+        self.text("只有同一 WiFi 下的两台电脑才能直接联机；不同 WiFi 请按下面步骤先安装免费组网工具",
+                  self.f_small, C_SUB, SW // 2, 102, center=True)
+        pygame.draw.line(s, C_LINE, (68, 136), (SW - 68, 136), 1)
+
+        # 左侧：四步说明
+        lx, lw, top = 68, 632, 150
+        for i, (num, title, body) in enumerate(NET_GUIDE_STEPS):
+            y = top + i * 104
+            r = pygame.Rect(lx, y, lw, 96)
+            self.card(r, fill=C_CARD, border=C_LINE, radius=16, shadow=True)
+            cx, cy = lx + 38, y + 48
+            pygame.draw.circle(s, C_ACCENT_SOFT, (cx, cy), 18)
+            pygame.draw.circle(s, C_ACCENT_LINE, (cx, cy), 18, 1)
+            nimg = self.f_body.render(num, True, C_ACCENT)
+            s.blit(nimg, nimg.get_rect(center=(cx, cy)))
+            self.text(title, self.f_h2, C_TEXT, lx + 72, y + 10)
+            self.draw_wrapped(body, self.f_small, C_SUB, lx + 74, y + 46, lw - 100, 21)
+
+        # 左下：防火墙放行命令
+        fy = top + 4 * 104
+        fw = pygame.Rect(lx, fy, lw, 168)
+        self.card(fw, fill=C_PANEL, border=C_LINE, radius=16, shadow=False)
+        self.text("连不上？在主机放行防火墙端口 50007", self.f_label, C_TEXT, lx + 22, fy + 13)
+        cp = pygame.Rect(lx + lw - 22 - 118, fy + 10, 118, 30)
+        self.draw_soft_button(cp, "复制放行命令", font=self.f_tiny)
+        self.menu_buttons.append((cp, "netguide_copy_fw"))
+        self.text("以管理员身份打开 PowerShell，粘贴并回车运行一次：",
+                  self.f_tiny, C_SUB, lx + 22, fy + 40)
+        cmd_box = pygame.Rect(lx + 22, fy + 62, lw - 44, 48)
+        pygame.draw.rect(s, (244, 242, 237), cmd_box, border_radius=10)
+        pygame.draw.rect(s, C_LINE, cmd_box, width=1, border_radius=10)
+        self.text('New-NetFirewallRule -DisplayName "RiverChess 50007"', self.f_tiny, C_TEXT, cmd_box.x + 14, cmd_box.y + 5)
+        self.text("-Direction Inbound -Protocol TCP -LocalPort 50007 -Action Allow", self.f_tiny,
+                  C_TEXT, cmd_box.x + 14, cmd_box.y + 24)
+        note = self.guide_note or "运行后重新创建联机房间，再让客户端输入主机的虚拟 IP。"
+        self.text(self.fit_text(note, self.f_tiny, lw - 44), self.f_tiny,
+                  C_ACCENT if self.guide_note else C_SUB, lx + 22, fy + 122)
+
+        # 右侧：官方入口与检查清单
+        rx, rw, ry, rh = 722, 390, 150, 588
+        rc = pygame.Rect(rx, ry, rw, rh)
+        self.card(rc, fill=C_CARD, border=C_LINE, radius=18, shadow=True)
+        bx, bwid = rx + 28, rw - 56
+        self.text("官方入口", self.f_h2, C_TEXT, bx, ry + 20)
+        self.draw_wrapped("第三方软件由官方提供，本游戏不捆绑、不代装。请自行下载、同意协议并登录。",
+                          self.f_small, C_SUB, bx, ry + 60, bwid, 22)
+
+        pr = pygame.Rect(bx, ry + 122, bwid, 48)
+        hover = pr.collidepoint(self.mouse_pos)
+        col = tuple(min(255, c + 16) for c in C_ACCENT) if hover else C_ACCENT
+        pygame.draw.rect(s, col, pr, border_radius=11)
+        img = self.f_body.render("打开官方下载页", True, (255, 255, 255))
+        s.blit(img, img.get_rect(center=pr.center))
+        self.menu_buttons.append((pr, "netguide_download"))
+
+        sr = pygame.Rect(bx, ry + 184, bwid, 46)
+        self.draw_soft_button(sr, "打开官网说明", font=self.f_body)
+        self.menu_buttons.append((sr, "netguide_tutorial"))
+
+        chk = pygame.Rect(bx, ry + 250, bwid, 172)
+        self.card(chk, fill=C_PANEL, border=C_LINE, radius=12, shadow=False)
+        self.text("小白检查清单", self.f_label, C_ACCENT, chk.x + 16, chk.y + 12)
+        checks = [
+            "• 两台电脑都安装并登录同一个贝锐账号",
+            "• 两台电脑都加入了同一网络，各有虚拟 IP",
+            "• 客户端填主机虚拟 IP，不是 192.168.x.x",
+            "• 主机先创建房间，客户端再加入",
+        ]
+        cy2 = chk.y + 42
+        for line in checks:
+            self.text(self.fit_text(line, self.f_tiny, bwid - 36), self.f_tiny, C_TEXT, chk.x + 16, cy2)
+            cy2 += 29
+
+        self.draw_wrapped("浏览器会自动打开官方下载页；若未弹出，请点上方按钮。",
+                          self.f_tiny, C_SUB, bx, ry + 432, bwid, 20)
+
+        br = pygame.Rect(bx, ry + rh - 60, bwid, 44)
+        self.add_button("netguide_back", br,
+                        "返回联机房间" if self.guide_return == "game" else "返回主菜单",
+                        enabled=True, color=(158, 152, 142))
+        # add_button 写入 self.buttons，指引页统一走 menu_buttons 处理
+        self.buttons.pop()
+        self.menu_buttons.append((br, "netguide_back"))
+
+        self.text("本游戏不内置任何第三方安装包；组网软件由其官方提供，相关协议与费用以官方说明为准。",
+                  self.f_tiny, C_SUB, SW // 2, 766, center=True)
 
     def draw_difficulty(self):
         """人机对战难度选择界面（1~5 级）"""
@@ -425,6 +615,9 @@ class App:
             if self.scene == "difficulty":
                 self.scene = "menu"
                 return
+            if self.scene == "netguide":
+                self.leave_net_guide()
+                return
             if self.scene == "game" and self.state is not None and self.state.phase in ("setup_white", "setup_black"):
                 self.back_to_menu()
                 return
@@ -446,7 +639,7 @@ class App:
         self.scene = "menu"
 
     def on_click(self, pos):
-        if self.scene in ("menu", "difficulty"):
+        if self.scene in ("menu", "difficulty", "netguide"):
             for r, key in self.menu_buttons:
                 if r.collidepoint(pos):
                     self.menu_click(key)
@@ -473,6 +666,16 @@ class App:
             self.message = ""
         elif key == "back_menu":
             self.scene = "menu"
+        elif key == "net_guide":
+            self.open_net_guide(True)
+        elif key == "netguide_download":
+            self.open_url(NET_DOWNLOAD_URL)
+        elif key == "netguide_tutorial":
+            self.open_url(NET_TUTORIAL_URL)
+        elif key == "netguide_copy_fw":
+            self.copy_fw_command()
+        elif key == "netguide_back":
+            self.leave_net_guide()
         elif key.startswith("level_"):
             try:
                 lv = int(key.split("_")[1])
@@ -516,7 +719,14 @@ class App:
             root = tk.Tk()
             root.withdraw()
             root.attributes("-topmost", True)
-            ip = simpledialog.askstring("加入联机房间", "请输入主机 IP：", initialvalue="127.0.0.1", parent=root)
+            ip = simpledialog.askstring(
+                "加入联机房间",
+                "请输入主机 IP：\n· 同一 WiFi：填主机局域网 IP（如 192.168.0.101）\n"
+                "· 不同 WiFi：两台电脑先安装免费组网工具，填主机虚拟 IP\n"
+                "· 可直接粘贴含端口的地址（如 192.168.0.101:50007）",
+                initialvalue="127.0.0.1",
+                parent=root,
+            )
             root.destroy()
             return ip.strip() if ip else None
         except Exception:
@@ -618,6 +828,8 @@ class App:
             self.random_setup()
         elif key == "restart":
             self.new_game(self.mode if self.mode != "client" else "client")
+        elif key == "net_guide":
+            self.open_net_guide(True)
 
     def random_setup(self):
         st = self.state
@@ -717,6 +929,8 @@ class App:
             self.draw_menu()
         elif self.scene == "difficulty":
             self.draw_difficulty()
+        elif self.scene == "netguide":
+            self.draw_net_guide()
         else:
             self.draw_game()
 
@@ -983,10 +1197,15 @@ class App:
         self.add_button("random_setup", (x + 226, y, 210, 46), "随机布阵", enabled=ctrl,
                         color=(120, 138, 132))
         y += 58
-        self.add_button("back", (x, y, 436, 40), "返回主菜单", enabled=True, color=(158, 152, 142))
+        if self.mode in ("host", "client"):
+            self.add_button("back", (x, y, 210, 40), "返回主菜单", enabled=True, color=(158, 152, 142))
+            self.add_soft_button("net_guide", (x + 226, y, 210, 40), "安装免费组网工具",
+                                 enabled=True, font=self.f_small)
+        else:
+            self.add_button("back", (x, y, 436, 40), "返回主菜单", enabled=True, color=(158, 152, 142))
         y += 50
         # 提示
-        self.message = self.message if self.message else "提示：白方先布阵，完成后轮到黑方；双方布阵全程明牌。"
+        self.message = self.message if self.message else "提示：白方先布阵，完成后轮到黑方（全程明牌）。"
         y = self.draw_wrapped(self.message, self.f_small, (156, 88, 68), x, y, 436, 24)
         return y
 
@@ -1025,7 +1244,9 @@ class App:
                 self.add_button("restart", (x, y, 210, 46), "再来一局", enabled=True, color=C_ACCENT)
                 self.add_button("back", (x + 226, y, 210, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
             else:
-                self.add_button("back", (x, y, 436, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
+                self.add_button("back", (x, y, 210, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
+                self.add_soft_button("net_guide", (x + 226, y, 210, 46), "安装免费组网工具",
+                                     enabled=True, font=self.f_small)
             return y + 60
 
         if not ctrl:
@@ -1097,10 +1318,18 @@ class App:
                 by += 26
             by += 4
 
-        self.add_button("surrender", (x, by, 130, 36), "认输", enabled=ctrl and st.phase == "play",
-                        color=(176, 134, 122), font=self.f_small)
-        self.add_button("back", (x + 146, by, 150, 36), "返回菜单", enabled=True,
-                        color=(166, 160, 150), font=self.f_small)
+        if self.mode in ("host", "client"):
+            self.add_button("surrender", (x, by, 118, 36), "认输", enabled=ctrl and st.phase == "play",
+                            color=(176, 134, 122), font=self.f_small)
+            self.add_button("back", (x + 126, by, 118, 36), "返回菜单", enabled=True,
+                            color=(166, 160, 150), font=self.f_small)
+            self.add_soft_button("net_guide", (x + 252, by, 184, 36), "安装免费组网工具",
+                                 enabled=True, font=self.f_small)
+        else:
+            self.add_button("surrender", (x, by, 130, 36), "认输", enabled=ctrl and st.phase == "play",
+                            color=(176, 134, 122), font=self.f_small)
+            self.add_button("back", (x + 146, by, 150, 36), "返回菜单", enabled=True,
+                            color=(166, 160, 150), font=self.f_small)
         by += 46
         if self.message and not (self.mode == "single" and side == "black"):
             by = self.draw_wrapped(self.message, self.f_small, (156, 88, 68), x, by, 436, 24)

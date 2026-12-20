@@ -20,6 +20,38 @@ def local_ip():
             return "127.0.0.1"
 
 
+def parse_host_port(text, default_port=50007):
+    """解析 'IP' / 'IP:端口' / 'http://IP:端口'，返回 (host, port)。"""
+    s = (text or "").strip().replace("：", ":")
+    if "://" in s:
+        s = s.split("://", 1)[1]
+    s = s.split("/", 1)[0].strip()
+    if not s:
+        raise ValueError("请输入主机 IP，例如 192.168.0.101:50007")
+    if s.startswith("["):
+        end = s.find("]")
+        if end < 0:
+            raise ValueError("IPv6 地址缺少右括号")
+        host = s[1:end].strip()
+        rest = s[end + 1:].strip()
+        if rest.startswith(":"):
+            rest = rest[1:].strip()
+        port = int(rest) if rest else default_port
+    elif s.count(":") == 1:
+        host, port_s = s.split(":", 1)
+        host = host.strip()
+        port_s = port_s.strip()
+        port = int(port_s) if port_s else default_port
+    else:
+        host = s
+        port = default_port
+    if not host:
+        raise ValueError("请输入主机 IP，例如 192.168.0.101:50007")
+    if not (1 <= port <= 65535):
+        raise ValueError("端口必须在 1~65535 之间")
+    return host, port
+
+
 class NetSession:
     def __init__(self):
         self.role = None
@@ -57,12 +89,20 @@ class NetSession:
     def join(self, ip, port=50007, timeout=6):
         self.role = "client"
         try:
-            self.conn = socket.create_connection((ip, port), timeout=timeout)
+            host, real_port = parse_host_port(ip, default_port=port)
+        except Exception as e:
+            self.error = str(e)
+            return False, f"地址格式不正确：{e}"
+        try:
+            self.conn = socket.create_connection((host, real_port), timeout=timeout)
             self.conn.settimeout(None)
             self.sock = self.conn
             self.connected = True
             threading.Thread(target=self._recv_loop, args=(self.conn,), daemon=True).start()
             return True, ""
+        except socket.gaierror as e:
+            self.error = str(e)
+            return False, f"连接失败：无法解析主机地址“{host}”，请确认对方显示的主机地址是否正确：{e}"
         except Exception as e:
             self.error = str(e)
             return False, f"连接失败：{e}"
