@@ -554,6 +554,41 @@ class App:
             self.net_status = "正在连接主机…"
         self.scene = "game"
 
+    def reset_round_state(self, message=""):
+        """只重置棋局，不关闭或重建联机连接（用于再来一局）。"""
+        self.state = GameState()
+        self.selected = None
+        self.dests = {}
+        self.setup_kind = "QUEEN"
+        self.message = message
+        self.ai_next_time = 0.0
+        self.ai_thinking = False
+        self.awaiting = False
+
+    def restart_game(self):
+        """再来一局：单机/双人直接重开；联机通过同一连接由主机重置并同步。"""
+        if self.mode in ("single", "hotseat"):
+            self.reset_round_state("已重新开局，请白方先布阵")
+            return
+        if self.mode == "host":
+            connected = bool(self.net and self.net.connected)
+            self.reset_round_state("已重新开局，请白方先布阵")
+            if connected:
+                self.net_status = "已重新开局，等待对方布阵…"
+                self.broadcast_state()
+            else:
+                self.net_status = "已重新开局，等待对方加入…"
+            return
+        if self.mode == "client":
+            if self.net and self.net.connected:
+                if self.awaiting:
+                    return
+                self.net.send({"type": "rematch"})
+                self.awaiting = True
+                self.message = "已请求再来一局，等待主机重新开局…"
+            else:
+                self.message = "对方已断开连接，无法再来一局"
+
     def can_control(self, side):
         if self.mode == "hotseat":
             return True
@@ -827,7 +862,7 @@ class App:
         elif key == "random_setup":
             self.random_setup()
         elif key == "restart":
-            self.new_game(self.mode if self.mode != "client" else "client")
+            self.restart_game()
         elif key == "net_guide":
             self.open_net_guide(True)
 
@@ -908,12 +943,15 @@ class App:
             if self.mode in ("host", "client"):
                 self.net_status = "对方已断开连接"
         elif t == "state" and self.mode == "client":
+            prev_phase = self.state.phase if self.state is not None else None
             self.state = GameState.from_dict(msg["state"])
             self.awaiting = False
             self.selected = None
             self.dests = {}
             self.net_status = "已同步"
-            if self.state.phase == "setup_black" and not self.message:
+            if self.state.phase == "setup_white" and prev_phase == "over":
+                self.message = "主机已重新开局，等待白方先布阵"
+            elif self.state.phase == "setup_black" and not self.message:
                 self.message = "主机已布阵完成，请黑方布阵"
         elif t == "action" and self.mode == "host":
             act = msg.get("action", {})
@@ -922,6 +960,10 @@ class App:
             self.broadcast_state()
             if ok and self.state.phase == "play" and self.state.turn == "white":
                 pass
+        elif t == "rematch" and self.mode == "host":
+            self.reset_round_state("对方请求再来一局：已重新开局，请白方先布阵")
+            self.net_status = "已重新开局，等待对方布阵…"
+            self.broadcast_state()
 
     # ================= 绘制：游戏界面 =================
     def draw(self):
@@ -1243,11 +1285,13 @@ class App:
             if self.mode in ("single", "hotseat"):
                 self.add_button("restart", (x, y, 210, 46), "再来一局", enabled=True, color=C_ACCENT)
                 self.add_button("back", (x + 226, y, 210, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
-            else:
-                self.add_button("back", (x, y, 210, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
-                self.add_soft_button("net_guide", (x + 226, y, 210, 46), "安装免费组网工具",
-                                     enabled=True, font=self.f_small)
-            return y + 60
+                return y + 60
+            self.add_button("restart", (x, y, 210, 46), "再来一局", enabled=True, color=C_ACCENT)
+            self.add_button("back", (x + 226, y, 210, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
+            y += 56
+            self.add_soft_button("net_guide", (x, y, 436, 40), "安装免费组网工具",
+                                 enabled=True, font=self.f_small)
+            return y + 54
 
         if not ctrl:
             if self.mode == "single" and side == "black":
