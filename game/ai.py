@@ -1,20 +1,25 @@
 # -*- coding: utf-8 -*-
-"""河岸风云 · 电脑 AI（布阵 + 走子启发式）
+"""河岸风云 · 电脑 AI（布阵 + 前瞻搜索）
 
-难度 1~5 级：
-  1 新手：大量随机走子，基本不计算得失
-  2 初级：会吃子、会向敌旗推进，但判断粗糙、失误多
-  3 中级：正常启发式棋力，攻防均衡
-  4 高级：向前多算一步，会避开对手的吃子/拔旗威胁
-  5 大师：深度计算交换得失，并预判对手走后自己的反击机会
+难度 1~5 级（每一级都会计算对手的应手）：
+  1 新手：看一步反击，但判断噪声大、偶尔走软着
+  2 初级：看对手最佳一步应手，会吃子并避开明显送子
+  3 中级：向前算两步，会权衡交换、炮台火力与机场奇袭
+  4 高级：向前算三步，能发现对手的连续威胁与反击
+  5 大师：向前算四步，统筹王旗安全、子力交换、炮台与机场
 """
 import itertools
 import random
+import time
 from config import (COLS, ROWS, GRID_INDEX, FACILITY, death_zone, PIECE_COUNT,
-                    setup_allowed, CANNON_BY_ID, MOVABLE, ALL_AIRPORTS)
+                    setup_allowed, CANNON_BY_ID, CANNONS, NODE_CANNON,
+                    cannon_corners, MOVABLE, ALL_AIRPORTS, CAMPS, HQS)
 
 VALUE = {"KING": 1000, "QUEEN": 90, "ROOK": 60, "NOBLE": 42, "MINISTER": 30,
          "PAWN": 12, "MINE": 18, "BOMB": 18, "FLAG": 5000}
+WIN_SCORE = 10 ** 9
+INF = float("inf")
+CANNON_IDS = [c["id"] for c in CANNONS]
 
 LEVEL_NAMES = {
     1: "1 级 · 新手",
@@ -24,20 +29,20 @@ LEVEL_NAMES = {
     5: "5 级 · 大师",
 }
 LEVEL_DESC = {
-    1: "电脑经常随机走子，失误很多，适合第一次上手的玩家",
-    2: "电脑会吃子、会朝你的旗推进，但常常漏看威胁",
-    3: "正常棋力，攻防均衡，会抢占炮台与要道",
-    4: "多算一步，尽量避开送子与被拔旗的危险",
-    5: "全力计算：保护王与旗、争取有利交换，并寻找杀王/拔旗机会",
+    1: "会看对手一步反击，但判断较粗、偶尔走软着，适合新手",
+    2: "会算对手最佳一步应手，减少漏看吃子与拔旗威胁",
+    3: "提前算两步，会权衡交换，并主动使用炮台与飞机",
+    4: "提前算三步，善于利用炮台火力和飞机奇袭",
+    5: "深度前瞻四步，统筹王旗安全、子力交换、炮台与机场",
 }
 
-# 难度参数（1~3 级）：随机走子概率 / 评分噪声 / 是否启用前瞻
+# 每一级都带前瞻：depth 为根节点之后继续搜索的层数；width 为候选宽度
 LEVEL_CFG = {
-    1: {"rand": 0.65, "noise": 45.0},
-    2: {"rand": 0.28, "noise": 18.0},
-    3: {"rand": 0.06, "noise": 6.0},
-    4: {"rand": 0.0, "noise": 0.0},
-    5: {"rand": 0.0, "noise": 0.0},
+    1: {"depth": 1, "width": 8,  "reply_width": 4, "noise": 28.0, "blunder": 0.32, "budget": 0.18},
+    2: {"depth": 1, "width": 12, "reply_width": 5, "noise": 10.0, "blunder": 0.10, "budget": 0.22},
+    3: {"depth": 2, "width": 14, "reply_width": 6, "noise": 3.0,  "blunder": 0.0,  "budget": 0.32},
+    4: {"depth": 3, "width": 16, "reply_width": 6, "noise": 0.0,  "blunder": 0.0,  "budget": 0.48},
+    5: {"depth": 4, "width": 18, "reply_width": 7, "noise": 0.0,  "blunder": 0.0,  "budget": 0.70},
 }
 
 
@@ -143,269 +148,646 @@ def choose_setup_actions(side, level=3):
     return [{"type": "place", "kind": k, "node": n} for k, n in plan]
 
 
+# ============================================================
+# 基础工具
+# ============================================================
+def _enemy(side):
+    return "black" if side == "white" else "white"
+
+
+def _active(p):
+    return (not p.get("dead")) and (p.get("node") is not None or p.get("air"))
+
+
 def _dist(a, b):
-    ci, ri = GRID_INDEX[a]
-    cj, rj = GRID_INDEX[b]
-    return abs(ci - cj) + abs(ri - rj)
+    ia = GRID_INDEX.get(a)
+    ib = GRID_INDEX.get(b)
+    if ia is None or ib is None:
+        return 99
+    return abs(ia[0] - ib[0]) + abs(ia[1] - ib[1])
 
 
-def _score_dest(state, src, dst, typ, piece):
-    if typ == "flag":
-        return 10_000_000
-    if typ == "capture":
-        target = state.piece_at(dst)
-        val = VALUE.get(target["kind"], 10) + 20
-        if target["kind"] == "KING":
-            val += 100_000          # 杀王直接获胜
-        return val
-    if typ == "suicide":
-        target = state.piece_at(dst)
-        gained = VALUE.get(target["kind"], 10) if target else 0
-        if target is not None and target["kind"] == "KING":
-            gained += 100_000
-        return gained - VALUE.get(piece["kind"], 10) - 15
-    if typ == "mount":
-        cid = dst
-        if state.shots.get(cid, 0) <= 0:
-            return -100
-        # 只有死区里有敌方目标、且没有己方棋子时才考虑上炮台
-        info = _zone_info(state, cid, piece["side"])
-        if info["enemy_value"] > 0 and info["own_value"] == 0:
-            return 10 + info["enemy_value"] * 0.1
-        return -100
-    # move / dismount
-    enemy_side = "black" if piece["side"] == "white" else "white"
-    goal = None
+CANNON_DIST = {
+    cid: {n: min(_dist(n, c) for c in cannon_corners(cid)) for n in GRID_INDEX}
+    for cid in CANNON_IDS
+}
+AIRPORT_DIST = {
+    n: min(_dist(n, a) for a in ALL_AIRPORTS) for n in GRID_INDEX
+}
+
+
+def _flag_node(state, side):
     for p in state.pieces:
-        if p["side"] == enemy_side and p["kind"] == "FLAG" and p["node"]:
-            goal = p["node"]
-            break
-    if goal is None or dst not in GRID_INDEX or src not in GRID_INDEX:
-        return random.random() * 2
-    gain = (_dist(src, goal) - _dist(dst, goal)) * 1.5
-    return gain + random.random() * 3
+        if p["side"] == side and p["kind"] == "FLAG" and not p.get("dead") and p.get("node"):
+            return p["node"]
+    return None
+
+
+def _king_node(state, side):
+    for p in state.pieces:
+        if p["side"] == side and p["kind"] == "KING" and not p.get("dead") and p.get("node"):
+            return p["node"]
+    return None
 
 
 def _zone_info(state, cid, side):
-    enemy = "black" if side == "white" else "white"
-    ev = ov = 0
+    """返回炮台 3×3 覆盖区内 (敌方总价值, 我方总价值)。大本营、营免疫，旗不计。"""
+    board = {p["node"]: p for p in state.pieces
+             if p.get("node") is not None and not p.get("dead")}
+    enemy_v = own_v = 0
     for n in death_zone(cid):
         fac = FACILITY.get(n)
-        if fac and fac[0] in ("hq", "camp"):
+        if fac is not None and fac[0] in ("hq", "camp"):
             continue
-        p = state.piece_at(n)
+        p = board.get(n)
         if p is None or p["kind"] == "FLAG":
             continue
-        val = VALUE.get(p["kind"], 10)
+        v = VALUE.get(p["kind"], 10)
+        if p["kind"] == "KING":
+            v += 5000
         if p["side"] == side:
-            ov += val + (5000 if p["kind"] == "KING" else 0)
+            own_v += v
         else:
-            ev += val + (5000 if p["kind"] == "KING" else 0)
-    return {"enemy_value": ev, "own_value": ov}
+            enemy_v += v
+    return enemy_v, own_v
 
 
-def _fire_score(state, cid, side):
-    info = _zone_info(state, cid, side)
-    return info["enemy_value"] - info["own_value"]
-
-
-def _material(state, side):
-    total = 0
+def _nearest_enemy_distance(state, node, side, exclude_king=True):
+    best = 8
     for p in state.pieces:
-        if p["side"] == side and p.get("node"):
-            total += VALUE.get(p["kind"], 10)
-    return total
+        if p["side"] == side or p.get("dead"):
+            continue
+        pn = p.get("node")
+        if pn is None or p["kind"] not in MOVABLE:
+            continue
+        if exclude_king and p["kind"] == "KING":
+            continue
+        d = _dist(node, pn)
+        if d < best:
+            best = d
+    return best
+
+
+# ============================================================
+# 炮台评分
+# ============================================================
+def _cannon_mount_score(state, cid, side, piece):
+    shots = state.shots.get(cid, 0)
+    if shots <= 0:
+        return -200.0
+    ev, ov = _zone_info(state, cid, side)
+    if ov >= 5000:
+        return -5000.0                       # 己方王在覆盖区内，避免误伤
+    ev = min(ev, 180.0)
+    ov = min(ov, 180.0)
+    score = 18.0 + min(shots, 5) * 1.8
+    if ev > 0:
+        net = ev - ov * 1.8
+        if net > 0:
+            score += 12.0 + net * 1.05
+        else:
+            score += net * 0.85
+    else:
+        score += 2.0                         # 空炮台也有区域威慑价值
+    # 价值高的棋子优先留在外面进攻，炮台更偏向让兵/相/贵族/炸弹操作
+    score -= max(0.0, VALUE.get(piece["kind"], 10) - 42) * 0.14
+    return score
+
+
+def _fire_action_score(state, cid, side):
+    ev, ov = _zone_info(state, cid, side)
+    if ev <= 0:
+        return -120.0
+    if ov >= 5000:
+        return -500000.0                     # 绝不误伤己方王
+    if ev >= 5000:                           # 敌王在覆盖区内，一炮制胜
+        return 200000.0 - min(ov, 400) * 2.0
+    net = ev - ov * 2.2
+    if net <= 0:
+        return net - 15.0
+    return 22.0 + net * 1.25
+
+
+# ============================================================
+# 机场与降落评分
+# ============================================================
+def _after_landing_state(state, piece, airport):
+    st = state.__class__.from_dict(state.to_dict())
+    p = next((q for q in st.pieces if q["id"] == piece["id"]), None)
+    if p is None:
+        return st, None
+    p["node"] = airport
+    p.pop("air", None)
+    return st, p
+
+
+def _landing_quality(state, side, piece, airport):
+    """评估棋子降落在指定机场后的战略价值与风险（考虑敌方下一步能吃它）。"""
+    enemy = _enemy(side)
+    flag = _flag_node(state, enemy)
+    king = _king_node(state, enemy)
+    score = 0.0
+    if flag:
+        score += (18 - _dist(airport, flag)) * 2.2
+    if king:
+        score += max(0, 12 - _dist(airport, king)) * 0.45
+
+    ci = GRID_INDEX[airport][0]
+    on_enemy_half = ci >= 5 if side == "black" else ci < 5
+    if on_enemy_half:
+        score += 3.0
+
+    st, landed = _after_landing_state(state, piece, airport)
+    if landed is None:
+        return score
+
+    # 下一回合自己是否可以直接拔旗
+    if flag:
+        st.turn = side
+        try:
+            if flag in st.legal_dests(airport):
+                score += 140.0
+        except Exception:
+            pass
+
+    # 降落要占用当前回合，之后轮到对手；评估对手是否能立刻吃/换掉它
+    st.turn = enemy
+    worst_loss = -INF
+    for q in st.pieces:
+        if q["side"] != enemy or q.get("dead"):
+            continue
+        qn = q.get("node")
+        if qn is None:
+            continue
+        if q["kind"] not in MOVABLE and qn not in CANNON_BY_ID:
+            continue
+        try:
+            dests = st.legal_dests(qn)
+        except Exception:
+            continue
+        typ = dests.get(airport)
+        if typ == "capture":
+            cand = VALUE.get(landed["kind"], 10)
+        elif typ == "suicide":
+            cand = VALUE.get(landed["kind"], 10) - VALUE.get(q["kind"], 10)
+        else:
+            continue
+        if cand > worst_loss:
+            worst_loss = cand
+    if worst_loss > 0:
+        score -= worst_loss * 1.15
+    return score
+
+
+def _takeoff_score(state, node, piece):
+    side = piece["side"]
+    targets = [a for a in ALL_AIRPORTS if a != node and state.piece_at(a) is None]
+    if not targets:
+        return -1000.0
+    cur = _landing_quality(state, side, piece, node)
+    best = max(_landing_quality(state, side, piece, a) for a in targets)
+    gain = best - cur
+    # 起飞占一回合；只有明显改善落点或逃离当前威胁时才值得起飞
+    return 10.0 + gain * 1.15
+
+
+def _airport_staging_score(state, side, piece, dst):
+    targets = [a for a in ALL_AIRPORTS if a != dst and state.piece_at(a) is None]
+    if not targets:
+        return 0.0
+    cur = _landing_quality(state, side, piece, dst)
+    best = max(_landing_quality(state, side, piece, a) for a in targets)
+    gain = best - cur
+    if gain <= 1.0:
+        return 0.0
+    return min(30.0, 8.0 + gain * 0.9)
+
+
+def _plane_setup_bonus(state, side, src, dst, piece):
+    """引导棋子去机场搭乘飞机；不鼓励王乘机。"""
+    kind = piece["kind"]
+    if kind == "KING" or kind not in MOVABLE:
+        return 0.0
+    if dst in ALL_AIRPORTS:
+        return _airport_staging_score(state, side, piece, dst)
+    if state.airborne_piece(side) is not None:
+        return 0.0
+    for p in state.pieces:
+        if p["side"] == side and not p.get("dead") and p.get("node") in ALL_AIRPORTS:
+            return 0.0
+    if all(state.piece_at(a) is not None for a in ALL_AIRPORTS):
+        return 0.0
+    d0 = AIRPORT_DIST.get(src, 99)
+    d1 = AIRPORT_DIST.get(dst, 99)
+    if d0 <= 5 and d1 < d0:
+        return 2.6 if VALUE.get(kind, 10) <= 42 else 1.8
+    return 0.0
+
+
+def _cannon_setup_bonus(state, side, src, dst, piece):
+    """引导合适棋子去空炮台四角，并积极登台控制 3×3 致命区。"""
+    kind = piece["kind"]
+    if kind == "KING" or kind not in MOVABLE:
+        return 0.0
+    if dst in NODE_CANNON:
+        cid = NODE_CANNON[dst]
+        if state.piece_at(cid) is None and state.shots.get(cid, 0) > 0:
+            ev, ov = _zone_info(state, cid, side)
+            ev = min(ev, 160.0)
+            ov = min(ov, 160.0)
+            val = 12.0 + ev * 0.15 - ov * 0.25
+            if VALUE.get(kind, 10) <= 30:
+                val += 3.0                   # 更倾向派兵/相去操作炮台
+            return max(4.0, val)
+    open_cids = [cid for cid in CANNON_IDS
+                 if state.piece_at(cid) is None and state.shots.get(cid, 0) > 0]
+    if not open_cids:
+        return 0.0
+    best_gain = 0.0
+    for cid in open_cids:
+        m = CANNON_DIST[cid]
+        a = m.get(src, 99)
+        b = m.get(dst, 99)
+        if a <= 4 and b < a:
+            gain = 3.4 if VALUE.get(kind, 10) <= 30 else 2.3
+            if gain > best_gain:
+                best_gain = gain
+    return best_gain
+
+
+# ============================================================
+# 候选着法生成与评分
+# ============================================================
+def _score_dest(state, src, dst, typ, piece, enemy_goal=None):
+    side = piece["side"]
+    enemy = _enemy(side)
+    kind = piece["kind"]
+
+    if typ == "flag":
+        return 10_000_000.0
+    if typ == "capture":
+        target = state.piece_at(dst)
+        if target is None:
+            return 0.0
+        tk = target["kind"]
+        if tk == "KING":
+            return 1_000_000.0
+        tv = VALUE.get(tk, 10)
+        bonus = 18.0 + tv * 1.6
+        if tk in ("QUEEN", "BOMB"):
+            bonus += 12.0
+        return bonus
+    if typ == "suicide":
+        target = state.piece_at(dst)
+        if target is None:
+            return -50.0
+        tk = target["kind"]
+        if tk == "KING":
+            return 500_000.0
+        tv = VALUE.get(tk, 10)
+        ov = VALUE.get(kind, 10)
+        return tv * 1.45 - ov * 1.55 - 12.0
+
+    if typ == "mount":
+        cid = dst if dst in CANNON_BY_ID else src
+        return _cannon_mount_score(state, cid, side, piece)
+
+    # 普通移动 / 走下炮台
+    score = 0.0
+    if kind == "KING":
+        if dst in CAMPS or dst == HQS.get(side):
+            score += 48.0                    # 营/大本营安全闭锁
+        dmin = _nearest_enemy_distance(state, dst, side)
+        score += min(dmin, 5) * 5.5
+        return score
+
+    goal = enemy_goal
+    if goal is None:
+        goal = _king_node(state, enemy) if kind == "BOMB" else _flag_node(state, enemy)
+    if goal and src in GRID_INDEX and dst in GRID_INDEX:
+        score += (_dist(src, goal) - _dist(dst, goal)) * 1.75
+    if dst in CAMPS:
+        score += 2.5
+    if typ == "move":
+        score += _plane_setup_bonus(state, side, src, dst, piece)
+        score += _cannon_setup_bonus(state, side, src, dst, piece)
+    return score
 
 
 def _gen_candidates(state, side, only_from=None, include_stay=True):
-    """生成 (action, base_score, piece) 列表"""
     out = []
+    if state.phase != "play" or state.winner is not None:
+        return out
+    enemy = _enemy(side)
+    flag_enemy = _flag_node(state, enemy)
+    king_enemy = _king_node(state, enemy)
+
+    air = state.airborne_piece(side)
+    if air is not None:
+        if only_from is not None:
+            return out
+        for a in state.legal_landings():
+            out.append(({"type": "land", "to": a},
+                        _landing_quality(state, side, air, a), air))
+        return out
+
+    fc = state.forced_dismount(side)
+    if fc is not None:
+        only_from = fc
+        include_stay = False
+
     for p in state.pieces:
-        if p["side"] != side or not p.get("node"):
+        if p["side"] != side or p.get("dead"):
             continue
-        node = p["node"]
+        node = p.get("node")
+        if node is None:
+            continue
         if only_from is not None and node != only_from:
             continue
+
         if node in CANNON_BY_ID:
-            # 炮台上的棋子：可下炮台；有炮可开火；也可待命
+            if p["kind"] not in MOVABLE:
+                continue
             dests = state.legal_dests(node)
+            goal = king_enemy if p["kind"] == "BOMB" else flag_enemy
             for dst, typ in dests.items():
-                sc = _score_dest(state, node, dst, typ, p)
+                sc = _score_dest(state, node, dst, typ, p, goal)
                 out.append(({"type": "move", "from": node, "to": dst}, sc, p))
-            if state.shots.get(node, 0) > 0 and state.can_fire(node):
-                fs = _fire_score(state, node, side)
-                fsc = fs * 0.8 if fs > 0 else fs * 1.5 - 8
-                out.append(({"type": "fire", "from": node}, fsc, p))
+            if state.can_fire(node):
+                out.append(({"type": "fire", "from": node},
+                            _fire_action_score(state, node, side), p))
             continue
+
         if p["kind"] not in MOVABLE:
             continue
         dests = state.legal_dests(node)
+        goal = king_enemy if p["kind"] == "BOMB" else flag_enemy
         for dst, typ in dests.items():
-            if typ == "mount":
-                sc = _score_dest(state, node, dst, typ, p)
-            elif typ in ("flag", "capture", "suicide"):
-                sc = _score_dest(state, node, dst, typ, p)
-            else:
-                sc = _score_dest(state, node, dst, typ, p)
+            sc = _score_dest(state, node, dst, typ, p, goal)
             out.append(({"type": "move", "from": node, "to": dst}, sc, p))
-    if include_stay and only_from is None and state.airborne_piece(side) is None \
-            and state.forced_dismount(side) is None:
+
+        if node in ALL_AIRPORTS and state.can_takeoff(node):
+            out.append(({"type": "takeoff", "from": node},
+                        _takeoff_score(state, node, p), p))
+
+    if include_stay and fc is None:
         out.append(({"type": "stay"}, 0.0, None))
     return out
 
 
-def _simulate(state, action):
-    try:
-        st2 = state.__class__.from_dict(state.to_dict())
-        ok, _ = st2.apply(action)
-        return st2 if ok else None
-    except Exception:
-        return None
+# ============================================================
+# 局面评估与前瞻搜索
+# ============================================================
+def _eval_state(state, side):
+    """从 side（当前轮到走的一方）的视角评估局面。"""
+    w = state.winner
+    if w is not None:
+        if w == "draw":
+            return 0.0
+        return float(WIN_SCORE if w == side else -WIN_SCORE)
 
+    active = []
+    board = {}
+    movable_by_side = {"white": [], "black": []}
+    flags = {"white": None, "black": None}
+    kings = {"white": None, "black": None}
 
-def _best_immediate(state, side, want_action=False):
-    """某方下一回合能取得的最高即时收益（吃子/杀王/拔旗/自杀交换）"""
-    if state.winner is not None:
-        return (-10_000_000, None) if want_action else -10_000_000
-    if state.airborne_piece(side) is not None or state.forced_dismount(side) is not None:
-        return (0, None) if want_action else 0
-    best = 0
-    best_act = None
     for p in state.pieces:
-        if p["side"] != side or not p.get("node"):
+        if not _active(p):
             continue
-        node = p["node"]
-        if node in CANNON_BY_ID or p["kind"] not in MOVABLE:
+        active.append(p)
+        kind = p["kind"]
+        ps = p["side"]
+        node = p.get("node")
+        if kind == "FLAG":
+            flags[ps] = node
+        elif kind == "KING":
+            kings[ps] = node
+        if node is not None:
+            board[node] = p
+            if kind in MOVABLE and kind != "KING":
+                movable_by_side[ps].append((node, kind))
+
+    score = 0.0
+    empty_airports = [a for a in ALL_AIRPORTS if a not in board]
+
+    for p in active:
+        ps = p["side"]
+        sign = 1.0 if ps == side else -1.0
+        kind = p["kind"]
+        node = p.get("node")
+        score += sign * VALUE.get(kind, 10)
+
+        if kind in ("FLAG", "MINE"):
             continue
-        dests = state.legal_dests(node)
-        for dst, typ in dests.items():
-            if typ == "flag":
-                if want_action:
-                    return 10_000_000, {"type": "move", "from": node, "to": dst}
-                return 10_000_000
-            if typ == "capture":
-                tg = state.piece_at(dst)
-                g = VALUE.get(tg["kind"], 10)
-                if tg["kind"] == "KING":
-                    g = 100_000
-                if g > best:
-                    best = g
-                    best_act = {"type": "move", "from": node, "to": dst}
-            elif typ == "suicide":
-                tg = state.piece_at(dst)
-                if tg is not None:
-                    g = VALUE.get(tg["kind"], 10) - VALUE.get(p["kind"], 10)
-                    if tg["kind"] == "KING":
-                        g = 100_000
-                    if g > best:
-                        best = g
-                        best_act = {"type": "move", "from": node, "to": dst}
-    return (best, best_act) if want_action else best
+
+        if kind == "KING":
+            if node is not None:
+                danger = 8
+                for n, _k in movable_by_side[_enemy(ps)]:
+                    d = _dist(node, n)
+                    if d < danger:
+                        danger = d
+                pos = min(danger, 5) * 4.5
+                if node in CAMPS or node == HQS.get(ps):
+                    pos += 25.0
+                score += sign * pos
+            continue
+
+        if kind not in MOVABLE:
+            continue
+
+        es = _enemy(ps)
+        goal = kings[es] if kind == "BOMB" else flags[es]
+        if p.get("air"):
+            if goal and empty_airports:
+                d = min(_dist(a, goal) for a in empty_airports)
+                score += sign * ((18 - d) * 1.25 + 3.0)
+            continue
+
+        if node in CANNON_BY_ID:
+            shots = state.shots.get(node, 0)
+            pos = 12.0 + min(shots, 4) * 2.0
+            if shots > 0:
+                ev = ov = 0
+                for zn in death_zone(node):
+                    fac = FACILITY.get(zn)
+                    if fac is not None and fac[0] in ("hq", "camp"):
+                        continue
+                    q = board.get(zn)
+                    if q is None or q["kind"] == "FLAG":
+                        continue
+                    zv = VALUE.get(q["kind"], 10)
+                    if q["side"] == ps:
+                        ov += zv
+                    else:
+                        ev += zv
+                if ov == 0:
+                    pos += min(ev, 150) * 0.18
+            score += sign * pos
+            continue
+
+        if node is not None and goal:
+            d = _dist(node, goal)
+            score += sign * ((18 - d) * 1.05)
+
+    return score
 
 
-def _lookahead_score(state, action, base, side, level):
-    st2 = _simulate(state, action)
-    if st2 is None:
-        return -1e12
-    if st2.winner == side:
-        return 1e9
-    enemy = "black" if side == "white" else "white"
-    if st2.winner == enemy:
-        return -1e9
-    diff_before = _material(state, side) - _material(state, enemy)
-    diff_after = _material(st2, side) - _material(st2, enemy)
-    opp_gain, opp_act = _best_immediate(st2, enemy, True)
-    w = 0.85 if level == 4 else 1.0
-    if opp_gain >= 5_000_000:
-        return -5_000_000 + base
-    penalty = opp_gain * w
-    if level >= 5 and opp_act is not None:
-        st3 = _simulate(st2, opp_act)
-        if st3 is not None and st3.winner is None:
-            follow, _ = _best_immediate(st3, side, True)
-            if follow < 5_000_000:
-                penalty -= follow * 0.35
-    return base + (diff_after - diff_before) * 1.2 - penalty
+def _simulate(state, action):
+    st = state.__class__.from_dict(state.to_dict())
+    ok, _ = st.apply(action)
+    return st if ok else None
 
 
-def _pick(state, candidates, side, level):
-    if not candidates:
-        return None
+def _action_key(act):
+    return (act.get("type"), act.get("from"), act.get("to"))
+
+
+def _action_tag(state, act):
+    t = act.get("type")
+    if t in ("takeoff", "fire", "land"):
+        return t
+    if t == "move":
+        if act.get("to") in CANNON_BY_ID:
+            return "mount"
+        if act.get("from") in CANNON_BY_ID:
+            return "dismount"
+    return "move"
+
+
+def _shortlist(state, side, width, keep_special=True):
+    cands = _gen_candidates(state, side, only_from=None, include_stay=True)
+    if not cands:
+        return []
+    ranked = sorted(cands, key=lambda x: x[1], reverse=True)
+    chosen = list(ranked[:width])
+    if keep_special:
+        seen = {_action_key(a) for a, _s, _p in chosen}
+        # 保证飞机、开炮、上下炮台不会因排序宽度被漏掉
+        for tag in ("fire", "takeoff", "land", "mount"):
+            for item in ranked:
+                if _action_tag(state, item[0]) == tag:
+                    key = _action_key(item[0])
+                    if key not in seen:
+                        chosen.append(item)
+                        seen.add(key)
+                    break
+    return chosen
+
+
+class _SearchTimeout(Exception):
+    pass
+
+
+def _negamax(state, side, depth, alpha, beta, width, deadline):
+    if time.perf_counter() > deadline:
+        raise _SearchTimeout()
+    w = state.winner
+    if w is not None:
+        if w == "draw":
+            return 0.0
+        return float(WIN_SCORE if w == side else -WIN_SCORE)
+    if depth <= 0:
+        return _eval_state(state, side)
+
+    if state.turn != side:
+        side = state.turn
+    cands = _shortlist(state, side, width, keep_special=True)
+    if not cands:
+        return _eval_state(state, side)
+
+    enemy = _enemy(side)
+    best = -INF
+    next_width = max(3, width - 1)
+    for act, _base, _piece in cands:
+        st2 = _simulate(state, act)
+        if st2 is None:
+            continue
+        val = -_negamax(st2, enemy, depth - 1, -beta, -alpha,
+                        next_width, deadline)
+        if val > best:
+            best = val
+        if best > alpha:
+            alpha = best
+        if alpha >= beta:
+            break
+    if best == -INF:
+        return _eval_state(state, side)
+    return best
+
+
+def _search_root(state, side, level):
     cfg = LEVEL_CFG[level]
-    if level <= 3:
-        if random.random() < cfg["rand"]:
-            return random.choice(candidates)[0]
-        scored = [(sc + random.uniform(-cfg["noise"], cfg["noise"]), act)
-                  for act, sc, _ in candidates]
-        scored.sort(key=lambda x: x[0], reverse=True)
-        return scored[0][1]
-    # 4~5 级：先按基础分取前若干名，再做前瞻评估
-    ranked = sorted(candidates, key=lambda x: x[1], reverse=True)
-    pool = ranked[:6]
-    if len(ranked) > 6:
-        # 基础分接近的并列候选也纳入，避免漏掉防守好棋
-        cut = pool[-1][1] - 25
-        for item in ranked[6:]:
-            if item[1] >= cut and len(pool) < 12:
-                pool.append(item)
-    best_act, best_val = None, -1e18
-    for act, base, _ in pool:
-        val = _lookahead_score(state, act, base, side, level)
-        if val > best_val:
-            best_val = val
-            best_act = act
-    return best_act or ranked[0][0]
+    deadline = time.perf_counter() + cfg["budget"]
+    cands = _shortlist(state, side, cfg["width"], keep_special=True)
+    if not cands:
+        return None
 
+    enemy = _enemy(side)
+    depth = cfg["depth"]
+    reply_width = cfg["reply_width"]
+    use_root_ab = level >= 4
+    scored = []
+    best_val = -INF
+    best_act = None
 
-def choose_action(state, level=3):
-    """根据难度等级选择 AI 动作；level 取 1~5"""
     try:
-        level = max(1, min(5, int(level)))
-    except Exception:
-        level = 3
+        for act, base, _piece in cands:
+            st2 = _simulate(state, act)
+            if st2 is None:
+                continue
+            if use_root_ab:
+                beta = -max(best_val, -INF)
+                val = -_negamax(st2, enemy, depth, -INF, beta,
+                                reply_width, deadline)
+            else:
+                val = -_negamax(st2, enemy, depth, -INF, INF,
+                                reply_width, deadline)
+            scored.append((val, act, base))
+            if val > best_val:
+                best_val = val
+                best_act = act
+    except _SearchTimeout:
+        pass
+
+    if not scored:
+        return best_act or cands[0][0]
+
+    if level <= 3:
+        # 低难度保留少量随机与噪声，但所有候选都经过前瞻评估
+        noise = cfg["noise"]
+        noisy = [(val + random.uniform(-noise, noise), act, base)
+                 for val, act, base in scored]
+        noisy.sort(key=lambda x: x[0], reverse=True)
+        if cfg["blunder"] > 0 and len(noisy) > 1 and random.random() < cfg["blunder"]:
+            k = min(3, len(noisy))
+            return random.choice(noisy[:k])[1]
+        return noisy[0][1]
+
+    return best_act if best_act is not None else scored[0][1]
+
+
+# ============================================================
+# 对外入口
+# ============================================================
+def choose_action(state, level=3):
+    level = max(1, min(5, int(level)))
+    if state.phase != "play" or state.winner is not None:
+        return {"type": "stay"}
     side = state.turn
 
-    # 1) 空中的棋子必须降落
+    # 空中的棋子必须先降落：直接选战略价值最高且最安全的机场
     air = state.airborne_piece(side)
     if air is not None:
-        lands = state.legal_landings()
-        if lands:
-            enemy = "black" if side == "white" else "white"
-            target_p = None
-            for p in state.pieces:
-                if p["side"] == enemy and p["kind"] == "FLAG" and p["node"]:
-                    target_p = p["node"]
-            if target_p:
-                lands.sort(key=lambda a: _dist(a, target_p))
-            if level <= 2:
-                return {"type": "land", "to": random.choice(lands)}
-            if level == 3 and random.random() < 0.15:
-                return {"type": "land", "to": random.choice(lands)}
-            return {"type": "land", "to": lands[0]}
-        return {"type": "stay"}
+        landings = state.legal_landings()
+        if not landings:
+            return {"type": "stay"}
+        best = max(landings, key=lambda a: _landing_quality(state, side, air, a))
+        return {"type": "land", "to": best}
 
-    # 2) 打完 5 炮：必须下炮台（不可待命）
-    fc = state.forced_dismount(side)
-    if fc is not None:
-        cands = _gen_candidates(state, side, only_from=fc, include_stay=False)
-        if cands:
-            act = _pick(state, cands, side, level)
-            if act:
-                return act
-        return {"type": "stay"}
-
-    # 3) 炮台上的己方棋子：只需决定它的动作（开炮 / 下炮台 / 待命）
-    for cid in list(state.shots.keys()):
-        pc = state.piece_at(cid)
-        if pc is None or pc["side"] != side:
-            continue
-        cands = _gen_candidates(state, side, only_from=cid, include_stay=True)
-        act = _pick(state, cands, side, level)
-        if act is not None:
-            return act
-        return {"type": "stay"}
-
-    # 4) 地面棋子：所有走法 + 待命
     cands = _gen_candidates(state, side, only_from=None, include_stay=True)
-    act = _pick(state, cands, side, level)
-    return act if act is not None else {"type": "stay"}
+    if not cands:
+        return {"type": "stay"}
+    act = _search_root(state, side, level)
+    return act if act is not None else cands[0][0]
