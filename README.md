@@ -5,7 +5,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-2D5C58?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![pygame](https://img.shields.io/badge/pygame-2.5%2B-4A7F3B?style=flat-square)
-![Version](https://img.shields.io/badge/version-1.0.1-2D5C58?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.1.0-2D5C58?style=flat-square)
 ![License](https://img.shields.io/badge/license-Non--Commercial-B85640?style=flat-square)
 
 ## 界面预览
@@ -27,13 +27,14 @@
 - **五档人机难度**：每一级都会前瞻计算对手的应手——1 级看一步反击但判断较粗，2 级看对手最佳一步，3 级算两步，4 级算三步，5 级大师深度算四步；电脑会主动使用飞机奇袭，也会抢占炮台并在合适时机开炮。3~5 级电脑会先显示“电脑思考中…”。
 - **完整规则引擎**：高铁 / 铁路 / 高速公路 / 公路四类线路、炮台山（上下炮台占一回合、每座 5 发、敌我不分）、机场起降（王不能乘机）、地雷与炸弹、安全闭锁的大本营与营、拔旗或杀王获胜。
 - **清晰的界面**：1180 × 860 逻辑画面，窗口可拖动、可自由拉伸 / 最大化，棋盘与文字自动等比缩放并居中。
+- **对弈提示与动作动效**：选中棋子后高亮所有合法落点（吃子 / 同归于尽 / 拔旗 / 上下炮台带文字角标，悬停显示落点说明）；暖金色虚线标出最后一步；吃子、同归于尽、拔旗有冲击环与浮字提示，开炮有炮口爆闪、死区泛红与命中标记，飞机起飞 / 降落有航线虚线和纸飞机动画。联机双方同步播放。
 - **开箱即用的发布包**：提供 PyInstaller 打包配置、Inno Setup 安装包脚本，以及 GitHub Actions 的持续集成和自动发布工作流。
 
 ## 快速开始
 
 ### 方式一：下载安装包（推荐给玩家）
 
-前往 [Releases](https://github.com/puangxiao/RiverChess/releases) 页面，下载最新的 `RiverChess_Setup_v1.0.1.exe`，双击安装即可。
+前往 [Releases](https://github.com/puangxiao/RiverChess/releases) 页面，下载最新的 `RiverChess_Setup_v1.1.0.exe`，双击安装即可。
 
 - 系统要求：Windows 10 / 11（64 位）
 - 安装包已内置 Python 运行环境，**无需另外安装 Python 或 pygame**
@@ -54,7 +55,7 @@ python main.py
 ## 操作说明
 
 - **布阵**：右侧点兵种，再点己方半区空格摆放；点已摆己方棋子回收；可“随机布阵”；摆满 25 枚点“完成布阵”。
-- **对弈**：左键点己方棋子显示可落点（绿=普通移动，红=可吃，橙=碰雷/炸同归于尽，紫=拔旗，蓝=上下炮台）；点目标格落子；右键或“取消选中”。
+- **对弈**：左键点己方棋子显示可落点（绿=普通移动，红=可吃，橙=碰雷/炸同归于尽，紫=拔旗，蓝=上下炮台；吃 / 同 / 旗 / 上 / 下角标与悬停说明会提示落点效果）；点目标格落子；最后一步用暖金色虚线圈和标签标出；吃子 / 开炮 / 飞机起降会播放短暂动画；右键或“取消选中”。
 - **炮台**：从四角交叉点可选中炮台点（蓝圈）上去；站上炮台后点“开炮”（占一回合），每座炮台共 5 发；炮弹打完后必须选择四角下炮台。
 - **飞机**：棋子停在机场时，选中后点“在此机场起飞”；下一回合点击高亮空机场降落。
 - **其他**：“待命”跳过回合；“认输”直接结束；“返回菜单”退出当前对局。
@@ -150,20 +151,20 @@ ISCC 安装包脚本/RiverChess.iss
 ```
 
 - 可执行目录：`发布/dist/RiverChess/RiverChess.exe`
-- 安装包：`发布/RiverChess_Setup_v1.0.1.exe`
+- 安装包：`发布/RiverChess_Setup_v1.1.0.exe`
 
 `发布/`、`build/`、`dist/` 已在 `.gitignore` 中忽略，构建产物请通过 GitHub Releases 发布，不要提交到仓库。
 
 ## 发布版本
 
-推送形如 `v1.0.1` 的标签后，`.github/workflows/release.yml` 会自动运行测试、打包 exe、编译安装包并创建 GitHub Release 上传安装包：
+推送形如 `v1.1.0` 的标签后，`.github/workflows/release.yml` 会自动运行测试、打包 exe、编译安装包并创建 GitHub Release 上传安装包：
 
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
-不使用 Git 时，也可以在仓库页面进入 **Actions → Release → Run workflow**，填写标签 `v1.0.1` 后手动运行，效果相同。
+不使用 Git 时，也可以在仓库页面进入 **Actions → Release → Run workflow**，填写标签 `v1.1.0` 后手动运行，效果相同。
 
 首次把仓库推送到 GitHub 的步骤（网页上传或 Git 命令）、版本号修改位置和发布前检查清单见 [RELEASING.md](RELEASING.md)。
 

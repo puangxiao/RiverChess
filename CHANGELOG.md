@@ -4,6 +4,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-25
+
+### 新增
+
+- **选中棋子显示合法落点**：点选己方棋子后，棋盘用更醒目的半透明色圈 + 中心点标出所有合法落点；吃子 / 同归于尽 / 拔旗 / 上下炮台带文字角标，鼠标悬停某个落点时侧栏同步显示“吃掉谁 / 同归于尽 / 拔旗获胜”等说明；没有合法落点时也会给出明确提示。
+- **最后一步标记**：每一步走子、吃子、同归于尽、拔旗、开炮、飞机起飞与降落都会在棋盘留下暖金色虚线标记与小标签（上一步 / 开炮 / 起飞 / 降落），来源格与目标格都能看清；飞机在空中时原机场保留天蓝色“飞”标记（刚起飞时由金色最后一步标记代替，避免重叠）。
+- **动作动画提示**：
+  - 吃子 / 同归于尽 / 拔旗：目标位置出现扩散冲击环、放射线与“吃子！/ 同归于尽！/ 拔旗！”浮字；
+  - 开炮：炮口爆闪、冲击波、死区泛红，并对被击中的棋子位置打出红色 ×，浮字显示“开炮！命中 N”；
+  - 飞机：起飞显示纸飞机沿跑道虚线尾迹升空与“起飞！”；降落显示天蓝色航线虚线、纸飞机沿弧线飞抵目标机场与“降落！”提示。
+- **联机同步**：局面快照新增 `action_seq` 与 `last_action` 元数据，主机和客户端对同一手棋播放相同的最后一步标记与动画。
+- 规则引擎自测新增最后一步 / 动效元数据、待命不改变标记、序列化往返等断言。
+- 版本号更新为 v1.1.0（安装包名 `RiverChess_Setup_v1.1.0.exe`）。
+
 ## [1.0.1] - 2026-12-25
 
 ### 变更
@@ -48,6 +62,7 @@
 
 - `RiverChess_Setup_v1.0.0.exe`：Windows 10 / 11（64 位）安装包，内置运行环境，无需安装 Python。
 
-[未发布]: https://github.com/puangxiao/RiverChess/compare/v1.0.1...HEAD
+[未发布]: https://github.com/puangxiao/RiverChess/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/puangxiao/RiverChess/releases/tag/v1.1.0
 [1.0.1]: https://github.com/puangxiao/RiverChess/releases/tag/v1.0.1
 [1.0.0]: https://github.com/puangxiao/RiverChess/releases/tag/v1.0.0
