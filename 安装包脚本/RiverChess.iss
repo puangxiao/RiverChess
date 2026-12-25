@@ -1,5 +1,5 @@
 ﻿#define MyAppName "河岸风云"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "Pax RiverChess"
 #define MyAppURL "https://github.com/puangxiao/RiverChess"
 #define MyAppExeName "RiverChess.exe"
@@ -13,7 +13,7 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-VersionInfoVersion=1.0.0.0
+VersionInfoVersion=1.0.1.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=河岸风云 · 军旗 — 简约风棋类桌游
 VersionInfoProductName={#MyAppName}
