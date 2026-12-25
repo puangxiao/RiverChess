@@ -207,6 +207,11 @@ def main():
     assert st.turn == "white" and st.can_fire("C0")
     ok, msg = st.apply({"type": "fire", "from": "C0"})
     assert ok, msg
+    assert st.last_action["type"] == "fire" and st.last_action["from"] == "C0"
+    assert st.last_action["shots_left"] == 4
+    fire_victims = {(v["node"], v["kind"]) for v in st.last_action["victims"]}
+    assert ("b4", "ROOK") in fire_victims and ("c5", "PAWN") in fire_victims
+    assert all(v["node"] != "d4" for v in st.last_action["victims"]), "营内免疫不该出现在阵亡列表"
     assert st.piece_at("C0") is not None
     assert st.piece_at("b4") is None and st.piece_at("a1") is not None and st.piece_at("c5") is None
     assert st.piece_at("d4") is not None and st.piece_at("d4")["kind"] == "PAWN", "营内免疫炮火"
@@ -231,6 +236,9 @@ def main():
     s3("black", "KING", "a1")
     ok, msg = st2.apply({"type": "takeoff", "from": "i2"})
     assert ok, msg
+    assert st2.last_action["type"] == "takeoff" and st2.last_action["from"] == "i2"
+    assert st2.airborne_piece("black") is None
+    assert st2.airborne_piece("white")["air_from"] == "i2"
     assert st2.turn == "black"
     ok, _ = st2.apply({"type": "stay"}); assert ok
     assert st2.turn == "white"
@@ -238,7 +246,9 @@ def main():
     assert set(lands) == set(config.ALL_AIRPORTS)
     ok, msg = st2.apply({"type": "land", "to": "b10"})
     assert ok, msg
-    assert st2.piece_at("b10") is not None
+    assert st2.last_action["type"] == "land" and st2.last_action["from"] == "i2" and st2.last_action["to"] == "b10"
+    landed = st2.piece_at("b10")
+    assert landed is not None and "air_from" not in landed and "air" not in landed
     print("airport takeoff/land ok")
 
     # 8. 旗
@@ -255,6 +265,8 @@ def main():
     assert dd.get("h5") == "flag", dd
     ok, msg = st3.apply({"type": "move", "from": "h4", "to": "h5"})
     assert ok and st3.winner == "white"
+    assert st3.last_action["type"] == "move" and st3.last_action["result"] == "flag"
+    assert st3.last_action["to"] == "h5" and st3.last_action["victims"][0]["kind"] == "FLAG"
     print("flag win ok")
 
     # 9. 移动炸弹：沿线路走；撞到敌方棋子同归于尽（不分等级）；撞旗获胜
@@ -280,6 +292,8 @@ def main():
     assert bd2.get("c5") == "suicide" and bd2.get("e5") == "move" and "b5" not in bd2, bd2
     ok, msg = st5.apply({"type": "move", "from": "f3", "to": "f7"})
     assert ok and st5.piece_at("f3") is None and st5.piece_at("f7") is None
+    assert st5.last_action["result"] == "suicide" and st5.last_action["self_died"] is True
+    assert st5.last_action["victims"][0]["kind"] == "QUEEN"
     print("movable bomb ok")
 
     # 10. 炸弹不能拔旗：旗所在格对炸弹是阻挡，不可走上去
@@ -297,6 +311,35 @@ def main():
     ok, _ = st6.apply({"type": "move", "from": "f3", "to": "f5"})
     assert not ok and st6.winner is None
     print("bomb cannot capture flag ok")
+
+    # 11. 最后一步 / 动效元数据：普通移动、吃子、递增序号与序列化往返
+    meta = GameState()
+    for p in meta.pieces:
+        p["node"] = "__tmp__"
+    meta.phase = "play"; meta.turn = "white"
+    def mput(side, kind, node):
+        cand = [p for p in meta.pieces if p["side"] == side and p["kind"] == kind and p["node"] == "__tmp__"]
+        cand[0]["node"] = node
+        return cand[0]
+    mput("white", "QUEEN", "d5")
+    mput("white", "KING", "f1")
+    mput("black", "ROOK", "h5")
+    mput("black", "KING", "b4")
+    assert meta.action_seq == 0 and meta.last_action is None
+    ok, _ = meta.apply({"type": "move", "from": "d5", "to": "h5"})
+    assert ok and meta.action_seq == 1
+    la = meta.last_action
+    assert la["seq"] == 1 and la["type"] == "move" and la["from"] == "d5" and la["to"] == "h5"
+    assert la["kind"] == "QUEEN" and la["result"] == "capture" and la["self_died"] is False
+    assert la["victims"] == [{"node": "h5", "side": "black", "kind": "ROOK"}], la["victims"]
+    # 待命不改变最后一步标记，也不递增动效序号
+    ok, _ = meta.apply({"type": "stay"})
+    assert ok and meta.action_seq == 1 and meta.last_action["to"] == "h5"
+    # 序列化往返保留最后一步信息（联机客户端据此播放同一动效）
+    copied = GameState.from_dict(meta.to_dict())
+    assert copied.action_seq == 1 and copied.last_action["result"] == "capture"
+    assert copied.last_action["to"] == "h5"
+    print("last action metadata ok")
 
     print("ALL ENGINE TESTS PASSED")
 

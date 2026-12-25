@@ -22,6 +22,11 @@ class GameState:
         self.shots = {c["id"]: MAX_SHOTS for c in CANNONS}
         self.winner = None              # "white" / "black" / "draw"
         self.log = ["对局开始：请白方布阵（己方半区，不能放大本营、营、机场）。"]
+        # 最近一次棋盘上的可见动作（走子/吃子/开炮/起降），供界面绘制“最后一步”和动画提示
+        # 结构示例：{"seq": 1, "type": "move", "side": "white", "from": "d5", "to": "h5",
+        #            "kind": "QUEEN", "result": "capture", "victims": [...]}
+        self.action_seq = 0
+        self.last_action = None
 
     # ---------- 基础查询 ----------
     def piece_at(self, node):
@@ -63,6 +68,14 @@ class GameState:
         self.log.append(text)
         if len(self.log) > 200:
             self.log = self.log[-200:]
+
+    def _record_action(self, action):
+        """记录最近一次棋盘可见动作，返回带递增序号的副本。"""
+        self.action_seq += 1
+        act = dict(action)
+        act["seq"] = self.action_seq
+        self.last_action = act
+        return act
 
     # ---------- 布阵 ----------
     def setup_place(self, kind, node):
@@ -347,9 +360,13 @@ class GameState:
             if not self.can_takeoff(node):
                 return False, "不能起飞"
             p = self.alive_at(node)
+            kind = p["kind"]
             p["node"] = None
             p["air"] = True
-            self.add_log(f"{SIDE_CN[side]} {PIECE_CN[p['kind']]} 在 {node} 起飞")
+            p["air_from"] = node
+            self.add_log(f"{SIDE_CN[side]} {PIECE_CN[kind]} 在 {node} 起飞")
+            self._record_action({"type": "takeoff", "side": side, "from": node, "to": None,
+                                 "kind": kind, "result": "takeoff", "victims": []})
             self._end_turn()
             return True, "起飞成功，下回合必须选择机场降落"
 
@@ -360,9 +377,14 @@ class GameState:
             node = action["to"]
             if node not in self.legal_landings():
                 return False, "该机场不可降落"
+            kind = air["kind"]
+            origin = air.get("air_from")
             air["node"] = node
             air.pop("air", None)
-            self.add_log(f"{SIDE_CN[side]} {PIECE_CN[air['kind']]} 降落于 {node}")
+            air.pop("air_from", None)
+            self.add_log(f"{SIDE_CN[side]} {PIECE_CN[kind]} 降落于 {node}")
+            self._record_action({"type": "land", "side": side, "from": origin, "to": node,
+                                 "kind": kind, "result": "land", "victims": []})
             self._end_turn()
             return True, "降落成功"
 
@@ -372,6 +394,7 @@ class GameState:
                 return False, "无法开火"
             p = self.piece_at(cid)
             killed = []
+            victims = []
             for n in death_zone(cid):
                 q = self.piece_at(n)
                 if q is None or q is p:
@@ -382,6 +405,7 @@ class GameState:
                 if q["kind"] == "FLAG":
                     continue                      # 旗不被炮火摧毁
                 killed.append(q)
+                victims.append({"node": n, "side": q["side"], "kind": q["kind"]})
             for q in killed:
                 self._remove(q)
             self.shots[cid] -= 1
@@ -389,6 +413,9 @@ class GameState:
             self.add_log(f"{SIDE_CN[side]} {cid} 炮台开火（剩 {self.shots[cid]} 炮）：阵亡 {names}")
             if self.shots[cid] == 0:
                 self.add_log(f"{cid} 炮台 5 炮打完，棋子下回合必须下炮台")
+            self._record_action({"type": "fire", "side": side, "from": cid, "to": cid,
+                                 "kind": p["kind"], "result": "fire",
+                                 "shots_left": self.shots[cid], "victims": victims})
             self._end_turn()
             return True, "开炮完成"
 
@@ -403,28 +430,41 @@ class GameState:
             typ = dests[dst]
             target = self.piece_at(dst)
             src_cn = PIECE_CN[p["kind"]]
+            kind = p["kind"]
+            victims = []
+            self_died = False
 
             if typ in ("move", "mount", "dismount"):
                 p["node"] = dst
                 verb = {"move": "走到", "mount": "登上炮台", "dismount": "走下炮台"}[typ]
                 self.add_log(f"{SIDE_CN[side]} {src_cn} {src} → {dst} {verb}")
             elif typ == "capture":
+                victims.append({"node": dst, "side": target["side"], "kind": target["kind"]})
                 self._remove(target)
                 p["node"] = dst
                 self.add_log(f"{SIDE_CN[side]} {src_cn} {src} → {dst} 吃掉 {SIDE_CN[target['side']]} {PIECE_CN[target['kind']]}")
             elif typ == "suicide":
                 tk = target["kind"]
+                victims.append({"node": dst, "side": target["side"], "kind": target["kind"]})
+                self_died = True
                 self._remove(target)
                 self._remove(p)
                 self.add_log(f"{SIDE_CN[side]} {src_cn} {src} 碰 {SIDE_CN[target['side']]} {PIECE_CN[tk]} {dst}，同归于尽")
             elif typ == "flag":
+                victims.append({"node": dst, "side": target["side"], "kind": target["kind"]})
                 self._remove(target)
                 p["node"] = dst
                 self.winner = side
                 self.phase = "over"
                 self.add_log(f"{SIDE_CN[side]} {src_cn} 走到 {dst}，拔旗！{SIDE_CN[side]}胜！")
+                self._record_action({"type": "move", "side": side, "from": src, "to": dst,
+                                     "kind": kind, "result": "flag", "victims": victims,
+                                     "self_died": False})
                 return True, "拔旗获胜"
 
+            self._record_action({"type": "move", "side": side, "from": src, "to": dst,
+                                 "kind": kind, "result": typ, "victims": victims,
+                                 "self_died": self_died})
             self._end_turn()
             return True, "移动完成"
 
@@ -439,6 +479,8 @@ class GameState:
             "shots": dict(self.shots),
             "winner": self.winner,
             "log": self.log[-60:],
+            "action_seq": self.action_seq,
+            "last_action": self.last_action,
         }
 
     @classmethod
@@ -451,4 +493,6 @@ class GameState:
         s.shots = dict(d["shots"])
         s.winner = d["winner"]
         s.log = list(d.get("log", []))
+        s.action_seq = d.get("action_seq", 0)
+        s.last_action = d.get("last_action")
         return s

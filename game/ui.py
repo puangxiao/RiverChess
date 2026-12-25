@@ -3,6 +3,7 @@
 import os
 import sys
 import time
+import math
 import random
 import webbrowser
 import pygame
@@ -59,6 +60,16 @@ C_GOLD = (214, 168, 72)
 C_DISABLED = (236, 233, 227)
 C_DISABLED_TXT = (158, 154, 147)
 
+# 对弈提示 / 动效配色（与暖白、墨绿、陶土红主色协调）
+C_LAST = (198, 148, 50)         # 最后一步：暖金
+C_LAST_TAG = (162, 118, 38)     # 最后一步小标签
+C_MOVE_HINT = (54, 142, 104)    # 合法移动：绿
+C_CAPTURE_HINT = (194, 64, 52)  # 吃子：红
+C_SUICIDE_HINT = (208, 126, 44) # 同归于尽：橙
+C_FLAG_HINT = (144, 92, 170)    # 拔旗：紫
+C_CANNON_HINT = (68, 126, 162)  # 上下炮台：蓝
+C_AIR = (68, 142, 180)          # 飞机 / 机场：天蓝
+
 
 INIT_W, INIT_H = 900, 656      # 初始窗口尺寸（逻辑画面 1180x860 等比缩小显示，可随时拉伸/最大化）
 
@@ -112,6 +123,11 @@ class App:
         self.menu_buttons = []
         self.guide_return = "menu"
         self.guide_note = ""
+        # 最后一步标记与吃子 / 开炮 / 飞机动效
+        self.effects = []
+        self.last_seen_seq = 0
+        self.ov_hint = pygame.Surface((SW, SH), pygame.SRCALPHA)
+        self.ov_fx = pygame.Surface((SW, SH), pygame.SRCALPHA)
 
     def _load_fonts(self):
         path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
@@ -539,6 +555,8 @@ class App:
         self.ai_thinking = False
         self.awaiting = False
         self.net_status = ""
+        self.effects = []
+        self.last_seen_seq = 0
         if mode == "single":
             self.local_side = "white"
         elif mode == "hotseat":
@@ -564,6 +582,8 @@ class App:
         self.ai_next_time = 0.0
         self.ai_thinking = False
         self.awaiting = False
+        self.effects = []
+        self.last_seen_seq = 0
 
     def restart_game(self):
         """再来一局：单机/双人直接重开；联机通过同一连接由主机重置并同步。"""
@@ -617,6 +637,7 @@ class App:
         if ok and self.mode == "host":
             self.broadcast_state()
         if ok:
+            self.on_state_changed()
             self.after_local_action()
 
     def after_local_action(self):
@@ -744,6 +765,8 @@ class App:
             self.awaiting = False
             self.ai_next_time = 0.0
             self.setup_kind = "QUEEN"
+            self.effects = []
+            self.last_seen_seq = 0
             self.net_status = "已连接主机，同步中…"
             self.scene = "game"
 
@@ -835,14 +858,36 @@ class App:
             if p["kind"] in MOVABLE or node in CANNON_BY_ID:
                 self.selected = node
                 self.dests = d
-                if not d and st.piece_at(node) is not None and st.phase == "play":
+                if not d:
                     if st.can_fire(node):
                         self.message = "已选中炮台棋子：点击“开炮”或选择下炮台位置"
+                    elif node in CANNON_BY_ID:
+                        self.message = "已选中炮台棋子：可点击“开炮”或“待命”"
+                    else:
+                        self.message = "该棋子当前没有合法落点，可点击“待命”跳过回合"
+                else:
+                    self.message = ""
             else:
                 self.message = "该棋子不可移动"
         else:
             self.selected = None
             self.dests = {}
+
+    def describe_dest(self, dst, typ):
+        """把某个合法落点翻译成侧栏可读说明。"""
+        st = self.state
+        target = st.piece_at(dst) if st is not None else None
+        if typ == "capture" and target is not None:
+            return f"吃掉 {SIDE_CN[target['side']]} {PIECE_CN[target['kind']]}"
+        if typ == "suicide" and target is not None:
+            return f"同归于尽（碰 {SIDE_CN[target['side']]} {PIECE_CN[target['kind']]}）"
+        if typ == "flag":
+            return "拔旗获胜"
+        if typ == "mount":
+            return "登上炮台"
+        if typ == "dismount":
+            return "走下炮台"
+        return f"移动到 {dst}"
 
     def on_button(self, key):
         if key == "back":
@@ -930,6 +975,7 @@ class App:
             self.dests = {}
             self.ai_thinking = False
             self.ai_next_time = time.time() + 0.5
+            self.on_state_changed()
 
     def on_net_message(self, msg):
         t = msg.get("type")
@@ -943,12 +989,20 @@ class App:
             if self.mode in ("host", "client"):
                 self.net_status = "对方已断开连接"
         elif t == "state" and self.mode == "client":
-            prev_phase = self.state.phase if self.state is not None else None
-            self.state = GameState.from_dict(msg["state"])
+            prev_state = self.state
+            prev_phase = prev_state.phase if prev_state is not None else None
+            new_state = GameState.from_dict(msg["state"])
+            self.state = new_state
             self.awaiting = False
             self.selected = None
             self.dests = {}
             self.net_status = "已同步"
+            # 新开局 / 首次同步只对齐序号；正常逐手同步时播放新动作动效
+            if prev_state is None or prev_phase == "over" or new_state.action_seq < self.last_seen_seq:
+                self.last_seen_seq = new_state.action_seq
+                self.effects = []
+            elif new_state.action_seq > self.last_seen_seq:
+                self.on_state_changed()
             if self.state.phase == "setup_white" and prev_phase == "over":
                 self.message = "主机已重新开局，等待白方先布阵"
             elif self.state.phase == "setup_black" and not self.message:
@@ -958,6 +1012,8 @@ class App:
             ok, m = self.state.apply(act)
             self.message = m if ok else self.message
             self.broadcast_state()
+            if ok:
+                self.on_state_changed()
             if ok and self.state.phase == "play" and self.state.turn == "white":
                 pass
         elif t == "rematch" and self.mode == "host":
@@ -1093,26 +1149,8 @@ class App:
                     pygame.draw.circle(s, C_ACCENT_SOFT, (cx, cy), 12)
                     pygame.draw.circle(s, C_ACCENT, (cx, cy), 12, 2)
 
-        # 可落点提示
-        if st.phase == "play" and self.selected is not None and self.dests:
-            colmap = {"move": (74, 150, 112), "capture": (196, 74, 58), "suicide": (214, 146, 60),
-                      "flag": (140, 96, 170), "mount": (86, 132, 164), "dismount": (86, 132, 164)}
-            for dst, typ in self.dests.items():
-                cx, cy = node_xy(dst)
-                col = colmap.get(typ, (74, 150, 112))
-                rr = 24 if dst not in CANNON_BY_ID else 26
-                pygame.draw.circle(s, col, (cx, cy), rr, 3)
-                if typ in ("capture", "flag", "suicide"):
-                    pygame.draw.circle(s, col, (cx, cy), 4)
-                    if typ == "flag":
-                        self.text("旗", self.f_tiny, col, cx + 16, cy - 30)
-
-        # 空中棋子可降落机场提示
-        if st.phase == "play" and st.airborne_piece(st.turn) is not None and self.can_control(st.turn):
-            for a in st.legal_landings():
-                cx, cy = node_xy(a)
-                pygame.draw.circle(s, (86, 150, 176), (cx, cy), 24, 3)
-                self.text("降", self.f_tiny, (64, 122, 148), cx - 7, cy + 25)
+        # 棋盘底层提示：最后一步标记、选中棋子的合法落点、飞机状态
+        self.draw_board_hints()
 
         # 棋子：白子暖白墨边，黑子墨色浅纹
         for p in st.pieces:
@@ -1139,11 +1177,14 @@ class App:
             cx, cy = node_xy(self.selected)
             pygame.draw.circle(s, (224, 164, 62), (cx, cy), 28, 3)
 
+        # 吃子 / 开炮 / 飞机起降动效（覆盖在棋子上层的短暂提示）
+        self.draw_effects()
+
         # 底部提示
         if st.phase in ("setup_white", "setup_black"):
             tip = "布阵：先选兵种，再点己方半区空格摆放；点已摆放的己方棋子可收回。不能放大本营 / 营 / 机场。"
         else:
-            tip = "左键选子 → 点圈落子（绿=移动 红=吃子 橙=同归于尽 紫=拔旗 蓝=上下炮台）；右键取消选中。"
+            tip = "左键选子 → 点圈落子（绿=移动 红=吃子 橙=同归于尽 紫=拔旗 蓝=上下炮台）；金圈=上一步；右键取消。"
         self.draw_wrapped(tip, self.f_small, C_SUB, 44, 752, 616, 24)
 
         # 结束横幅
@@ -1164,6 +1205,394 @@ class App:
     def gamestate_nodes_ok(self, st):
         nodes = set(GRID_INDEX.keys()) | set(CANNON_BY_ID.keys())
         return nodes
+
+    # ================= 最后一步 / 合法落点 / 动作动效 =================
+    def on_state_changed(self):
+        """状态发生变化时，根据递增的 action_seq 触发一次动画提示。"""
+        st = self.state
+        if st is None:
+            self.effects = []
+            self.last_seen_seq = 0
+            return
+        seq = st.action_seq
+        if seq < self.last_seen_seq:
+            self.last_seen_seq = seq
+            self.effects = []
+            return
+        if seq > self.last_seen_seq:
+            act = st.last_action
+            if act and act.get("seq") == seq:
+                self.spawn_effect(act)
+            self.last_seen_seq = seq
+
+    def spawn_effect(self, act):
+        now = time.time()
+        typ = act.get("type")
+        res = act.get("result")
+        kind, dur = None, None
+        if typ == "move" and res in ("capture", "suicide", "flag"):
+            kind, dur = "capture", 0.95
+        elif typ == "fire":
+            kind, dur = "fire", 1.05
+        elif typ == "takeoff":
+            kind, dur = "takeoff", 0.95
+        elif typ == "land":
+            kind, dur = "land", 1.05
+        if kind:
+            self.effects.append({"kind": kind, "start": now, "duration": dur, "action": act})
+
+    @staticmethod
+    def _ease_out(p):
+        p = max(0.0, min(1.0, p))
+        return 1.0 - (1.0 - p) ** 3
+
+    def _paint_dotted_ring(self, layer, center, radius, color, alpha=220, dot=2):
+        cx, cy = center
+        for k in range(12):
+            ang = 2 * math.pi * k / 12 + math.pi / 12
+            px = int(cx + math.cos(ang) * radius)
+            py = int(cy + math.sin(ang) * radius)
+            pygame.draw.circle(layer, (*color, alpha), (px, py), dot)
+
+    def _paint_small_badge(self, layer, cx, cy, text, color, alpha=245):
+        img = self.f_tiny.render(text, True, (255, 255, 253))
+        img.set_alpha(alpha)
+        rad = 11
+        bx, by = int(cx + 24), int(cy - 24)
+        if bx + rad > 654:
+            bx = int(cx - 24)
+        if by - rad < 42:
+            by = int(cy + 24)
+        pygame.draw.circle(layer, (*color, alpha), (bx, by), rad)
+        pygame.draw.circle(layer, (255, 255, 253, min(alpha, 220)), (bx, by), rad, 1)
+        layer.blit(img, img.get_rect(center=(bx, by)))
+
+    def _paint_last_tag(self, layer, cx, cy, text):
+        img = self.f_tiny.render(text, True, (255, 255, 253))
+        w, h = img.get_width() + 14, 20
+        rx = int(cx + 18)
+        if rx + w > 654:
+            rx = int(cx - 18 - w)
+        ry = cy - 44
+        if ry < 42:
+            # 顶行贴近边缘时，放到棋子右侧，避免盖住棋子
+            ry = int(cy - 10)
+            rx = int(cx + 26) if cx + 26 + w <= 654 else int(cx - 26 - w)
+        rect = pygame.Rect(rx, ry, w, h)
+        pygame.draw.rect(layer, (*C_LAST_TAG, 232), rect, border_radius=10)
+        layer.blit(img, img.get_rect(center=rect.center))
+
+    def _paint_fx_text(self, layer, text, x, y, color, alpha, font):
+        alpha = int(max(0, min(255, alpha)))
+        img = font.render(text, True, color)
+        img.set_alpha(alpha)
+        w, h = img.get_width() + 28, img.get_height() + 10
+        rx = int(max(44, min(650 - w, x - w / 2)))
+        ry = int(max(42, min(735 - h, y - h / 2)))
+        pill = pygame.Rect(rx, ry, w, h)
+        pygame.draw.rect(layer, (255, 253, 246, min(235, int(alpha * 0.95))), pill, border_radius=h // 2)
+        pygame.draw.rect(layer, (*color, alpha), pill, width=2, border_radius=h // 2)
+        layer.blit(img, img.get_rect(center=pill.center))
+
+    def _draw_plane(self, layer, cx, cy, angle_deg, color, alpha, scale=1.0):
+        # 简约纸飞机 / 战机轮廓，机头朝右（0°），按 angle_deg 旋转
+        base = [(16, 0), (4, 3), (-4, 3), (-10, 12), (-14, 12), (-11, 3),
+                (-18, 0), (-11, -3), (-14, -12), (-10, -12), (-4, -3), (4, -3)]
+        ang = math.radians(angle_deg)
+        ca, sa = math.cos(ang), math.sin(ang)
+        pts = []
+        for x, y in base:
+            x *= scale
+            y *= scale
+            pts.append((cx + x * ca - y * sa, cy + x * sa + y * ca))
+        pygame.draw.polygon(layer, (*color, alpha), pts)
+        pygame.draw.circle(layer, (255, 255, 253, min(255, alpha)),
+                           (int(cx), int(cy)), max(1, int(2.3 * scale)))
+
+    def _paint_last_move(self, layer, act, show_tag=True):
+        typ = act.get("type")
+        color = C_LAST
+        tag = {"takeoff": "起飞", "land": "降落", "fire": "开炮"}.get(typ, "上一步")
+        if typ == "move":
+            src, dst = act.get("from"), act.get("to")
+            if src:
+                sx, sy = node_xy(src)
+                pygame.draw.circle(layer, (*color, 24), (sx, sy), 22)
+                self._paint_dotted_ring(layer, (sx, sy), 26, color, alpha=155, dot=2)
+            if dst:
+                dx, dy = node_xy(dst)
+                pygame.draw.circle(layer, (*color, 34), (dx, dy), 27)
+                self._paint_dotted_ring(layer, (dx, dy), 31, color, alpha=238, dot=3)
+                if show_tag:
+                    self._paint_last_tag(layer, dx, dy, tag)
+        elif typ == "takeoff" and act.get("from"):
+            sx, sy = node_xy(act["from"])
+            pygame.draw.circle(layer, (*color, 30), (sx, sy), 25)
+            self._paint_dotted_ring(layer, (sx, sy), 30, color, alpha=235, dot=3)
+            if show_tag:
+                self._paint_last_tag(layer, sx, sy, tag)
+        elif typ == "land" and act.get("to"):
+            dx, dy = node_xy(act["to"])
+            pygame.draw.circle(layer, (*color, 34), (dx, dy), 27)
+            self._paint_dotted_ring(layer, (dx, dy), 31, color, alpha=238, dot=3)
+            if show_tag:
+                self._paint_last_tag(layer, dx, dy, tag)
+        elif typ == "fire" and act.get("from"):
+            cx, cy = node_xy(act["from"])
+            pygame.draw.circle(layer, (*color, 30), (cx, cy), 27)
+            self._paint_dotted_ring(layer, (cx, cy), 33, color, alpha=235, dot=3)
+            if show_tag:
+                self._paint_last_tag(layer, cx, cy, tag)
+
+    def _paint_legal_hints(self, layer):
+        palette = {
+            "move": (C_MOVE_HINT, "", 22),
+            "capture": (C_CAPTURE_HINT, "吃", 27),
+            "suicide": (C_SUICIDE_HINT, "同", 27),
+            "flag": (C_FLAG_HINT, "旗", 27),
+            "mount": (C_CANNON_HINT, "上", 25),
+            "dismount": (C_CANNON_HINT, "下", 25),
+        }
+        hover_node = self.hit_node(self.mouse_pos)
+        for dst, typ in self.dests.items():
+            cx, cy = node_xy(dst)
+            col, label, radius = palette.get(typ, (C_MOVE_HINT, "", 22))
+            if typ == "move":
+                pygame.draw.circle(layer, (*col, 42), (cx, cy), radius)
+                pygame.draw.circle(layer, (*col, 235), (cx, cy), radius, 3)
+                pygame.draw.circle(layer, (*col, 240), (cx, cy), 5)
+            else:
+                pygame.draw.circle(layer, (*col, 38), (cx, cy), radius)
+                pygame.draw.circle(layer, (*col, 245), (cx, cy), radius, 3)
+                self._paint_small_badge(layer, cx, cy, label, col)
+            if dst == hover_node:
+                pygame.draw.circle(layer, (*col, 135), (cx, cy), radius + 4, 2)
+
+    def draw_board_hints(self):
+        """棋盘底层提示：最后一步标记、选中棋子的合法落点、飞机状态。"""
+        st = self.state
+        layer = self.ov_hint
+        layer.fill((0, 0, 0, 0))
+        painted = False
+
+        if st.phase in ("play", "over") and st.last_action:
+            act = st.last_action
+            animating = any(e["action"].get("seq") == act.get("seq") for e in self.effects)
+            self._paint_last_move(layer, act, show_tag=not animating)
+            painted = True
+
+        if st.phase == "play" and self.selected is not None and self.dests:
+            self._paint_legal_hints(layer)
+            painted = True
+
+        # 飞机在空中：原机场保留天蓝色虚线标记，提示飞机从哪起飞
+        if st.phase == "play":
+            last_act = st.last_action if st.last_action and st.last_action.get("seq") == st.action_seq else None
+            for p in st.pieces:
+                if p.get("air") and p.get("air_from") and not p.get("dead"):
+                    # 刚起飞的这一手，金色最后一步标记已经标出机场，避免两种标记叠在一起
+                    if last_act and last_act.get("type") == "takeoff" and last_act.get("from") == p["air_from"]:
+                        painted = True
+                        continue
+                    ax, ay = node_xy(p["air_from"])
+                    pygame.draw.circle(layer, (*C_AIR, 26), (ax, ay), 22)
+                    self._paint_dotted_ring(layer, (ax, ay), 27, C_AIR, alpha=230, dot=2)
+                    self._paint_small_badge(layer, ax, ay, "飞", C_AIR)
+                    painted = True
+
+        # 当前方可降落：任意空机场高亮
+        if st.phase == "play" and st.airborne_piece(st.turn) is not None and self.can_control(st.turn):
+            for a in st.legal_landings():
+                ax, ay = node_xy(a)
+                pygame.draw.circle(layer, (*C_AIR, 48), (ax, ay), 24)
+                pygame.draw.circle(layer, (*C_AIR, 242), (ax, ay), 24, 3)
+                self._paint_small_badge(layer, ax, ay, "降", C_AIR)
+                painted = True
+
+        if painted:
+            self.screen.blit(layer, (0, 0))
+
+    def _paint_capture_fx(self, layer, e, p):
+        act = e["action"]
+        dst = act.get("to")
+        if not dst:
+            return
+        cx, cy = node_xy(dst)
+        res = act.get("result")
+        col = {"capture": C_CAPTURE_HINT, "suicide": C_SUICIDE_HINT,
+               "flag": C_FLAG_HINT}.get(res, C_CAPTURE_HINT)
+        text = {"capture": "吃子！", "suicide": "同归于尽！", "flag": "拔旗！"}.get(res, "")
+        fade = 1.0 - p
+        burst = self._ease_out(p)
+
+        # 中心闪光 + 扩散圆环 + 第二层冲击环
+        pygame.draw.circle(layer, (*col, int(105 * fade)), (cx, cy), max(2, int(28 * fade + 8)))
+        pygame.draw.circle(layer, (*col, int(235 * fade)), (cx, cy),
+                           int(24 + 56 * burst), max(1, int(4 * fade + 1)))
+        if p > 0.15:
+            r2 = int(22 + 74 * (p - 0.15) / 0.85)
+            pygame.draw.circle(layer, (*col, int(135 * fade)), (cx, cy), r2, 2)
+
+        # 放射线
+        for k in range(12):
+            ang = k * math.pi / 6 + 0.18
+            r0 = 17 + 24 * burst
+            r1 = 24 + 52 * burst
+            x0, y0 = cx + math.cos(ang) * r0, cy + math.sin(ang) * r0
+            x1, y1 = cx + math.cos(ang) * r1, cy + math.sin(ang) * r1
+            pygame.draw.line(layer, (*col, int(215 * fade)),
+                             (int(x0), int(y0)), (int(x1), int(y1)), 2)
+
+        if text:
+            tx, ty = cx, cy - 45 - 26 * burst
+            self._paint_fx_text(layer, text, tx, ty, col, 255 * fade, self.f_h2)
+
+    def _paint_cannon_fx(self, layer, e, p):
+        act = e["action"]
+        cid = act.get("from")
+        if not cid or cid not in CANNON_BY_ID:
+            return
+        cx, cy = node_xy(cid)
+        fade = 1.0 - p
+        burst = self._ease_out(min(1.0, p * 1.8))
+        zone = death_zone(cid)
+
+        # 死区提示：每格轻柔泛红 + 边界细圈
+        for n in zone:
+            nx, ny = node_xy(n)
+            pygame.draw.circle(layer, (*C_TERRA, int(34 * fade)), (nx, ny), 17)
+            pygame.draw.circle(layer, (*C_TERRA, int(92 * fade)), (nx, ny), 17, 2)
+
+        # 炮台到死区的扇面射线
+        for n in zone:
+            nx, ny = node_xy(n)
+            ex = cx + (nx - cx) * burst
+            ey = cy + (ny - cy) * burst
+            pygame.draw.line(layer, (*C_TERRA, int(145 * fade)),
+                             (int(cx), int(cy)), (int(ex), int(ey)), 2)
+
+        # 炮口爆闪与冲击波
+        pygame.draw.circle(layer, (255, 226, 170, int(210 * fade)), (cx, cy), max(3, int(25 * fade + 6)))
+        pygame.draw.circle(layer, (*C_TERRA, int(240 * fade)), (cx, cy),
+                           int(16 + 88 * burst), max(2, int(5 * fade + 1)))
+        for k in range(16):
+            ang = k * math.pi / 8
+            r0 = 18 + 22 * burst
+            r1 = 32 + 40 * burst
+            x0, y0 = cx + math.cos(ang) * r0, cy + math.sin(ang) * r0
+            x1, y1 = cx + math.cos(ang) * r1, cy + math.sin(ang) * r1
+            pygame.draw.line(layer, (*C_TERRA, int(190 * fade)),
+                             (int(x0), int(y0)), (int(x1), int(y1)), 2)
+
+        # 被击中的棋子位置画红色 × 标记
+        if p > 0.20:
+            a = int(240 * fade)
+            for v in act.get("victims", []):
+                vx, vy = node_xy(v.get("node"))
+                d = 11
+                pygame.draw.line(layer, (*C_CAPTURE_HINT, a), (vx - d, vy - d), (vx + d, vy + d), 3)
+                pygame.draw.line(layer, (*C_CAPTURE_HINT, a), (vx - d, vy + d), (vx + d, vy - d), 3)
+
+        hit_text = f"开炮！命中 {len(act.get('victims', []))}" if act.get("victims") else "开炮！"
+        self._paint_fx_text(layer, hit_text, cx, cy - 56 - 18 * burst, C_TERRA, 255 * fade, self.f_h2)
+
+    def _paint_takeoff_fx(self, layer, e, p):
+        act = e["action"]
+        src = act.get("from")
+        if not src:
+            return
+        x0, y0 = node_xy(src)
+        fade = 1.0 - p
+        t = self._ease_out(p)
+        dx, dy = 46.0, -82.0
+
+        pygame.draw.circle(layer, (*C_AIR, int(245 * fade)), (x0, y0),
+                           int(24 + 34 * t), max(2, int(4 * fade + 1)))
+        pygame.draw.circle(layer, (*C_AIR, int(62 * fade)), (x0, y0), 20)
+
+        # 跑道虚线尾迹
+        for k in range(7):
+            tk = t * k / 6.0
+            px, py = x0 + dx * tk, y0 + dy * tk
+            pygame.draw.circle(layer, (*C_AIR, int(155 * fade)), (int(px), int(py)), max(1, int(3 * tk + 1)))
+
+        x, y = x0 + dx * t, y0 + dy * t
+        angle = math.degrees(math.atan2(dy, dx))
+        self._draw_plane(layer, x, y, angle, C_AIR, int(255 * fade), 1.0 + 0.15 * t)
+        self._paint_fx_text(layer, "起飞！", x0, y0 - 58, C_AIR, 255 * fade, self.f_h2)
+
+    def _paint_landing_fx(self, layer, e, p):
+        act = e["action"]
+        dst = act.get("to")
+        if not dst:
+            return
+        x2, y2 = node_xy(dst)
+        src = act.get("from")
+        fade = 1.0 - p
+        t = self._ease_out(p)
+
+        if src:
+            x1, y1 = node_xy(src)
+            ctrlx = (x1 + x2) / 2.0
+            ctrly = max(32.0, min(y1, y2) - 120.0)
+
+            def bez(tt):
+                return ((1 - tt) ** 2 * x1 + 2 * (1 - tt) * tt * ctrlx + tt ** 2 * x2,
+                        (1 - tt) ** 2 * y1 + 2 * (1 - tt) * tt * ctrly + tt ** 2 * y2)
+
+            # 完整航线淡淡的虚线
+            for k in range(1, 24):
+                rx, ry = bez(k / 24.0)
+                pygame.draw.circle(layer, (*C_AIR, 52), (int(rx), int(ry)), 2)
+            # 已飞过的尾迹
+            steps = max(2, int(18 * t))
+            for k in range(1, steps + 1):
+                rx, ry = bez(t * k / steps)
+                pygame.draw.circle(layer, (*C_AIR, int(200 * fade)), (int(rx), int(ry)), 3)
+            x, y = bez(t)
+            xa, ya = bez(max(0.0, t - 0.02))
+            xb, yb = bez(min(1.0, t + 0.02))
+            angle = math.degrees(math.atan2(yb - ya, xb - xa))
+            self._draw_plane(layer, x, y, angle, C_AIR, int(255 * fade), 1.0)
+        else:
+            x, y = x2, y2 - 26 * (1 - t)
+            self._draw_plane(layer, x, y, -62, C_AIR, int(255 * fade), 1.0)
+
+        if p > 0.55:
+            pp = (p - 0.55) / 0.45
+            rr = int(24 + 36 * self._ease_out(pp))
+            pygame.draw.circle(layer, (*C_AIR, int(235 * (1 - pp))), (x2, y2),
+                               rr, max(2, int(4 * (1 - pp) + 1)))
+
+        self._paint_fx_text(layer, "降落！", x2, y2 - 52, C_AIR, 255 * max(0.35, fade), self.f_h2)
+
+    def draw_effects(self):
+        if not self.effects:
+            return
+        layer = self.ov_fx
+        layer.fill((0, 0, 0, 0))
+        now = time.time()
+        alive = []
+        for e in self.effects:
+            el = now - e["start"]
+            if el < 0:
+                el = 0.0
+            if el >= e["duration"]:
+                continue
+            alive.append(e)
+            p = min(1.0, max(0.0, el / e["duration"]))
+            kind = e["kind"]
+            if kind == "capture":
+                self._paint_capture_fx(layer, e, p)
+            elif kind == "fire":
+                self._paint_cannon_fx(layer, e, p)
+            elif kind == "takeoff":
+                self._paint_takeoff_fx(layer, e, p)
+            elif kind == "land":
+                self._paint_landing_fx(layer, e, p)
+        self.effects = alive
+        if alive:
+            self.screen.blit(layer, (0, 0))
 
     # ---------- 侧栏 ----------
     def draw_sidebar(self):
@@ -1330,7 +1759,14 @@ class App:
                 else:
                     y += 30
                     if self.dests:
-                        self.text(f"可落点 {len(self.dests)} 个（见棋盘标记）", self.f_small, C_SUB, x, y)
+                        hn = self.hit_node(self.mouse_pos)
+                        if hn in self.dests:
+                            hint = f"落点 {hn}：{self.describe_dest(hn, self.dests[hn])}"
+                            hint_col = C_ACCENT
+                        else:
+                            hint = f"可落点 {len(self.dests)} 个（见棋盘标记）"
+                            hint_col = C_SUB
+                        self.text(self.fit_text(hint, self.f_small, 436), self.f_small, hint_col, x, y)
                         y += 24
             else:
                 self.selected = None
