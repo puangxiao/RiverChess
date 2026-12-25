@@ -4,6 +4,15 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.0.1] - 2026-12-25
+
+### 变更
+
+- 全部 1~5 级人机都加入前瞻搜索：1~2 级会算对手一步最佳应手，3 级提前算两步，4 级提前算三步，5 级提前算四步。
+- 修复人机几乎不用飞机、不用炮台的问题：AI 会主动规划机场与起降、优先选择更安全且更接近敌旗的降落点；会派合适棋子去炮台四角、登上炮台控制区域，并在能取得有利交换或击杀时果断开炮。
+- 人机更重视王的安全、拔旗路线、兵吃后等关键交换与安全区（大本营/营）的利用。
+- 版本号更新为 v1.0.1（安装包名 `RiverChess_Setup_v1.0.1.exe`）。
+
 ## [未发布]
 
 ### 变更
@@ -39,5 +48,6 @@
 
 - `RiverChess_Setup_v1.0.0.exe`：Windows 10 / 11（64 位）安装包，内置运行环境，无需安装 Python。
 
-[未发布]: https://github.com/puangxiao/RiverChess/compare/v1.0.0...HEAD
+[未发布]: https://github.com/puangxiao/RiverChess/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/puangxiao/RiverChess/releases/tag/v1.0.1
 [1.0.0]: https://github.com/puangxiao/RiverChess/releases/tag/v1.0.0

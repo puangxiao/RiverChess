@@ -5,7 +5,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-2D5C58?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![pygame](https://img.shields.io/badge/pygame-2.5%2B-4A7F3B?style=flat-square)
-![Version](https://img.shields.io/badge/version-1.0.0-2D5C58?style=flat-square)
+![Version](https://img.shields.io/badge/version-1.0.1-2D5C58?style=flat-square)
 ![License](https://img.shields.io/badge/license-Non--Commercial-B85640?style=flat-square)
 
 ## 界面预览
@@ -24,7 +24,7 @@
   - 单人模式（人机对战）：您执白方先手，电脑执黑方，开局前从 1~5 级难度中任选其一。
   - 双人模式：同一台电脑轮流操作，白方先布阵、黑方后布阵，白方先手。
   - 联机模式：同一 WiFi / 局域网内 TCP 联机，主机执白方、客户端执黑方，主机为权威端逐手广播局面；不同 WiFi 时可使用游戏内“安装免费组网工具”指引，自行安装官方免费组网工具后跨网联机。
-- **五档人机难度**：从 1 级·新手的随机走子，到 5 级·大师的深度计算与预判反击；3~5 级电脑会先显示“电脑思考中…”。
+- **五档人机难度**：每一级都会前瞻计算对手的应手——1 级看一步反击但判断较粗，2 级看对手最佳一步，3 级算两步，4 级算三步，5 级大师深度算四步；电脑会主动使用飞机奇袭，也会抢占炮台并在合适时机开炮。3~5 级电脑会先显示“电脑思考中…”。
 - **完整规则引擎**：高铁 / 铁路 / 高速公路 / 公路四类线路、炮台山（上下炮台占一回合、每座 5 发、敌我不分）、机场起降（王不能乘机）、地雷与炸弹、安全闭锁的大本营与营、拔旗或杀王获胜。
 - **清晰的界面**：1180 × 860 逻辑画面，窗口可拖动、可自由拉伸 / 最大化，棋盘与文字自动等比缩放并居中。
 - **开箱即用的发布包**：提供 PyInstaller 打包配置、Inno Setup 安装包脚本，以及 GitHub Actions 的持续集成和自动发布工作流。
@@ -33,7 +33,7 @@
 
 ### 方式一：下载安装包（推荐给玩家）
 
-前往 [Releases](https://github.com/puangxiao/RiverChess/releases) 页面，下载最新的 `RiverChess_Setup_v1.0.0.exe`，双击安装即可。
+前往 [Releases](https://github.com/puangxiao/RiverChess/releases) 页面，下载最新的 `RiverChess_Setup_v1.0.1.exe`，双击安装即可。
 
 - 系统要求：Windows 10 / 11（64 位）
 - 安装包已内置 Python 运行环境，**无需另外安装 Python 或 pygame**
@@ -150,20 +150,20 @@ ISCC 安装包脚本/RiverChess.iss
 ```
 
 - 可执行目录：`发布/dist/RiverChess/RiverChess.exe`
-- 安装包：`发布/RiverChess_Setup_v1.0.0.exe`
+- 安装包：`发布/RiverChess_Setup_v1.0.1.exe`
 
 `发布/`、`build/`、`dist/` 已在 `.gitignore` 中忽略，构建产物请通过 GitHub Releases 发布，不要提交到仓库。
 
 ## 发布版本
 
-推送形如 `v1.0.0` 的标签后，`.github/workflows/release.yml` 会自动运行测试、打包 exe、编译安装包并创建 GitHub Release 上传安装包：
+推送形如 `v1.0.1` 的标签后，`.github/workflows/release.yml` 会自动运行测试、打包 exe、编译安装包并创建 GitHub Release 上传安装包：
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.1
+git push origin v1.0.1
 ```
 
-不使用 Git 时，也可以在仓库页面进入 **Actions → Release → Run workflow**，填写标签 `v1.0.0` 后手动运行，效果相同。
+不使用 Git 时，也可以在仓库页面进入 **Actions → Release → Run workflow**，填写标签 `v1.0.1` 后手动运行，效果相同。
 
 首次把仓库推送到 GitHub 的步骤（网页上传或 Git 命令）、版本号修改位置和发布前检查清单见 [RELEASING.md](RELEASING.md)。
 
