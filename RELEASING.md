@@ -84,10 +84,10 @@ git push origin v1.0.0
 
    ```bash
    git add .
-   git commit -m "release: v1.1.0"
+   git commit -m "release: v1.2.0"
    git push
-   git tag v1.1.0
-   git push origin v1.1.0
+   git tag v1.2.0
+   git push origin v1.2.0
    ```
 
 5. 等待 `Release` 工作流完成，并检查 Releases 页面上的安装包名称与版本号一致。
