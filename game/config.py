@@ -75,6 +75,10 @@ for _n in CAMPS:
 for _n in AIRPORTS:
     FACILITY[_n] = ("airport", None)
 
+# 安全区（大本营 + 营）与停留上限：每个棋子终身累计最多停留 5 个己方回合
+SAFE_ZONES = set(CAMPS) | set(HQS.values())
+SAFE_MAX_TURNS = 5
+
 # 棋子
 RANK = {"KING": 0, "PAWN": 1, "MINISTER": 2, "NOBLE": 3, "ROOK": 4, "QUEEN": 5}
 PIECE_COUNT = OrderedDict([

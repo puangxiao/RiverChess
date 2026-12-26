@@ -341,6 +341,204 @@ def main():
     assert copied.last_action["to"] == "h5"
     print("last action metadata ok")
 
+    # 12. 新手交互教学：三档教程（概括 10 / 中等 18 / 详细 26）+ v1.2.0 新变化（3）
+    import tutorial as tut
+    from config import GRID_NODES as NODES
+    assert tut.LEVEL_ORDER == ["summary", "medium", "detail", "whatsnew"]
+    assert tut.TUTORIAL_TOTAL == 26
+    assert [tut.LEVELS[k]["pages"] for k in tut.LEVEL_ORDER] == [10, 18, 26, 3]
+    for level in tut.LEVEL_ORDER:
+        steps = tut.get_steps(level)
+        assert len(steps) == tut.LEVELS[level]["pages"]
+        for i, step in enumerate(steps):
+            ts = tut.build_step_state(step)
+            assert ts.phase == "play" and ts.turn == "white"
+            assert step.get("title") and step.get("success") and len(step.get("rules", [])) >= 2, (level, step["key"])
+            if step.get("kind") == "quiz":
+                options = step.get("options", [])
+                assert 2 <= len(options) <= 3, (level, step["key"])
+                assert sum(1 for _s, ok, _w in options if ok) == 1
+                assert step.get("question")
+                continue
+            stages = tut.stages_of(step)
+            assert stages, (level, step["key"])
+            for si, stage in enumerate(stages):
+                expect = stage.get("expect")
+                assert expect, (level, step["key"], si)
+                typ = expect[0]
+                if typ == "find":
+                    assert expect[1] in NODES
+                    assert tut.goal_text(step, si)
+                    continue
+                if typ == "stay":
+                    act = {"type": "stay"}
+                    assert tut.matches_action(step, si, act, ts)
+                    ok, _ = ts.apply(act)
+                    assert ok
+                elif typ == "move":
+                    src, dst = expect[1], expect[2]
+                    act = {"type": "move", "from": src, "to": dst}
+                    assert tut.matches_action(step, si, act, ts), (level, step["key"], si)
+                    dests = ts.legal_dests(src)
+                    assert dst in dests, (level, step["key"], si, dst, dests)
+                    ok, _ = ts.apply(act)
+                    assert ok, (level, step["key"], si)
+                    key = step["key"]
+                    if key in ("flag", "sum_flag", "king_kill"):
+                        assert ts.winner == "white" and ts.phase == "over"
+                    elif key in ("mine", "sum_mine", "bomb_collide"):
+                        assert ts.last_action["result"] == "suicide"
+                        assert ts.piece_at("i8") is None and ts.piece_at("i9") is None
+                    elif key == "bomb_move":
+                        assert ts.last_action["result"] == "move"
+                        assert ts.piece_at("i8")["kind"] == "BOMB"
+                        assert ts.piece_at("i9")["kind"] == "QUEEN"
+                    elif key == "rail":
+                        assert ts.piece_at("e6" if si == 0 else "e1") is not None
+                    elif key in ("cannon", "sum_cannon"):
+                        if si == 0:
+                            assert ts.piece_at("C2")["kind"] == "ROOK"
+                        else:
+                            assert ts.piece_at("i8") and ts.piece_at("C2") is None
+                    elif key in ("capture", "pawn", "sum_capture", "safe_attack"):
+                        assert ts.last_action["result"] == "capture"
+                    elif key == "hsr":
+                        assert ts.piece_at("h11")["kind"] == "MINISTER"
+                    elif key == "road":
+                        assert ts.piece_at("g5")["kind"] == "ROOK"
+                    elif key == "highway":
+                        assert ts.piece_at("i8")["kind"] == "ROOK"
+                elif typ == "fire":
+                    act = {"type": "fire", "from": expect[1]}
+                    assert tut.matches_action(step, si, act, ts)
+                    ok, _ = ts.apply(act)
+                    assert ok and ts.shots["C2"] == 4
+                    assert ts.piece_at("g7") is None and ts.piece_at("h7") is None
+                    assert ts.piece_at("g8")["kind"] == "KING", "大本营内棋子应免疫炮火"
+                elif typ == "takeoff":
+                    act = {"type": "takeoff", "from": expect[1]}
+                    assert tut.matches_action(step, si, act, ts)
+                    ok, _ = ts.apply(act)
+                    assert ok and ts.airborne_piece("white") is not None
+                elif typ == "land":
+                    assert set(ts.legal_landings()) == {"b10", "b2", "i2", "i10"}
+                    land = {"type": "land", "to": "b10"}
+                    assert tut.matches_action(step, si, land, ts)
+                    ok, _ = ts.apply(land)
+                    assert ok and ts.piece_at("b10")["kind"] == "ROOK"
+                else:
+                    raise AssertionError((level, step["key"], typ))
+                # 和 UI 一致：白方每一步后黑方自动待命
+                if ts.phase == "play" and ts.turn == "black":
+                    ok, _ = ts.apply({"type": "stay"})
+                    assert ok
+                if si + 1 < len(stages):
+                    assert ts.phase == "play" and ts.turn == "white", (level, step["key"], si)
+    print("tutorial steps ok (summary 10 / medium 18 / detail 26 / whatsnew 3)")
+
+    # 12.5 安全区停留上限：每个棋子终身累计 5 回合，满 5 后必须离开且终身不能再进
+    sf = GameState()
+    for p in sf.pieces:
+        p["node"] = "__tmp__"
+    sf.phase = "play"; sf.turn = "white"
+    def sput(side, kind, node):
+        cand = [p for p in sf.pieces if p["side"] == side and p["kind"] == kind and p["node"] == "__tmp__"]
+        cand[0]["node"] = node
+        return cand[0]
+    sput("white", "KING", "g9"); sput("black", "KING", "d9")
+    rook = sput("white", "ROOK", "g4")
+    sf.pieces = [p for p in sf.pieces if p["node"] != "__tmp__"]
+    assert rook["safe_turns"] == 0
+    for i in range(5):
+        ok, _ = sf.apply({"type": "stay"})
+        assert ok and sf.turn == "black"
+        assert rook["safe_turns"] == i + 1, (i, rook["safe_turns"])
+        ok, _ = sf.apply({"type": "stay"})
+        assert ok and sf.turn == "white"
+    assert sf.safe_turns_of(rook) == 5 and sf.safe_remaining(rook) == 0
+    assert sf.must_exit_safe_now("white") and sf.expired_safe_pieces("white")
+    assert sf.legal_dests("g9") == {}, "满5回合时必须优先移出安全区棋子"
+    assert sf.legal_dests("g4") and all(not sf.is_safe_zone(n, "white") for n in sf.legal_dests("g4"))
+    ok, msg = sf.apply({"type": "stay"})
+    assert not ok and "5回合" in msg
+    ok, msg = sf.apply({"type": "move", "from": "g9", "to": "g10"})
+    assert not ok and "安全区" in msg
+    ok, msg = sf.apply({"type": "move", "from": "g4", "to": "g5"})
+    assert ok and sf.piece_at("g5") is rook and rook["safe_turns"] == 5
+    ok, _ = sf.apply({"type": "stay"})   # black
+    assert ok and sf.turn == "white"
+    assert "g4" not in sf.legal_dests("g5"), "用满5回合的棋子终身不能再进入安全区"
+    ok, msg = sf.apply({"type": "move", "from": "g5", "to": "g4"})
+    assert not ok and "不能再进入" in msg
+    assert GameState.from_dict(sf.to_dict()).piece_at("g5")["safe_turns"] == 5
+    print("safe zone 5-turn lifetime limit ok")
+
+    # 13. 对局请求：认输 / 求和结果 + 人机按等级自主决定
+    req = GameState()
+    for p in req.pieces:
+        p["node"] = "__tmp__"
+    req.phase = "play"; req.turn = "white"
+    def rput(side, kind, node):
+        cand = [p for p in req.pieces if p["side"] == side and p["kind"] == kind and p["node"] == "__tmp__"]
+        cand[0]["node"] = node
+        return cand[0]
+    rput("white", "KING", "g8"); rput("black", "KING", "d8")
+    rput("white", "ROOK", "h5"); rput("black", "ROOK", "b5")
+    ok, msg = req.end_by_surrender("white")
+    assert ok and req.winner == "black" and req.phase == "over"
+    assert "认输" in req.log[-1]
+    assert GameState.from_dict(req.to_dict()).winner == "black"
+
+    req2 = GameState()
+    for p in req2.pieces:
+        p["node"] = "__tmp__"
+    req2.phase = "play"; req2.turn = "white"
+    def rput2(side, kind, node):
+        cand = [p for p in req2.pieces if p["side"] == side and p["kind"] == kind and p["node"] == "__tmp__"]
+        cand[0]["node"] = node
+        return cand[0]
+    rput2("white", "KING", "g8"); rput2("black", "KING", "d8")
+    rput2("white", "ROOK", "h5"); rput2("black", "ROOK", "b5")
+    ok, msg = req2.end_by_draw()
+    assert ok and req2.winner == "draw" and req2.phase == "over"
+    assert "同意和棋" in req2.log[-1]
+    assert GameState.from_dict(req2.to_dict()).winner == "draw"
+
+    import ai
+    # 构造黑方明显占优局面：只保留黑方车，白方只有王
+    adv = GameState()
+    for p in adv.pieces:
+        p["node"] = "__tmp__"
+    adv.phase = "play"; adv.turn = "white"
+    def aput(side, kind, node):
+        cand = [p for p in adv.pieces if p["side"] == side and p["kind"] == kind and p["node"] == "__tmp__"]
+        cand[0]["node"] = node
+        return cand[0]
+    aput("white", "KING", "g8"); aput("black", "KING", "d8")
+    aput("black", "ROOK", "b5"); aput("black", "QUEEN", "c5")
+    adv.pieces = [p for p in adv.pieces if p["node"] != "__tmp__"]
+    assert ai.decide_request("restart", adv, "black", 1)[0] is True
+    assert ai.decide_request("restart", adv, "black", 5)[0] is False
+    assert ai.decide_request("draw", adv, "black", 3)[0] is False
+    # 黑方大劣时，高等级接受和棋/认输；1 级在极劣时拒绝接受认输
+    # 重新构造：白方多后+车，黑方只有王
+    bad = GameState()
+    for p in bad.pieces:
+        p["node"] = "__tmp__"
+    bad.phase = "play"; bad.turn = "white"
+    def bput(side, kind, node):
+        cand = [p for p in bad.pieces if p["side"] == side and p["kind"] == kind and p["node"] == "__tmp__"]
+        cand[0]["node"] = node
+        return cand[0]
+    bput("white", "KING", "g8"); bput("black", "KING", "d8")
+    bput("white", "QUEEN", "h5"); bput("white", "ROOK", "h6"); bput("white", "ROOK", "h7")
+    bad.pieces = [p for p in bad.pieces if p["node"] != "__tmp__"]
+    assert ai.decide_request("restart", bad, "black", 5)[0] is True
+    assert ai.decide_request("draw", bad, "black", 5)[0] is True
+    assert ai.decide_request("surrender", bad, "black", 3)[0] is True
+    assert ai.decide_request("surrender", bad, "black", 1)[0] is False
+    print("requests + AI consent policy ok")
+
     print("ALL ENGINE TESTS PASSED")
 
 

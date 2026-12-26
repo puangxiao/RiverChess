@@ -4,7 +4,7 @@ from collections import deque
 from config import (COLS, ROWS, ROW_TYPE, COL_TYPE, CANNONS, CANNON_BY_ID, MAX_SHOTS,
                     GRID_INDEX, cannon_corners, death_zone, NODE_CANNON, FACILITY,
                     HQS, CAMPS, ALL_AIRPORTS, PIECE_COUNT, PIECE_CN, MOVABLE,
-                    SIDE_CN, setup_allowed, can_capture)
+                    SIDE_CN, setup_allowed, can_capture, SAFE_ZONES, SAFE_MAX_TURNS)
 
 
 class GameState:
@@ -15,7 +15,7 @@ class GameState:
             for kind, cnt in PIECE_COUNT.items():
                 for _ in range(cnt):
                     self.pieces.append({"id": self.next_id, "side": side,
-                                        "kind": kind, "node": None})
+                                        "kind": kind, "node": None, "safe_turns": 0})
                     self.next_id += 1
         self.phase = "setup_white"      # setup_white -> setup_black -> play -> over
         self.turn = "white"
@@ -48,6 +48,56 @@ class GameState:
             if p["side"] == side and p["node"] is not None:
                 res[p["kind"]] -= 1
         return res
+
+    def is_safe_zone(self, node, side=None):
+        """node 是否为安全区（营；或 side 的己方大本营）。"""
+        fac = FACILITY.get(node) if node else None
+        if fac is None or fac[0] not in ("hq", "camp"):
+            return False
+        if fac[0] == "hq" and side is not None and fac[1] != side:
+            return False
+        return True
+
+    def safe_turns_of(self, piece):
+        return int(piece.get("safe_turns", 0))
+
+    def safe_remaining(self, piece):
+        """该棋子终身还能在安全区累计停留的回合数。"""
+        return max(0, SAFE_MAX_TURNS - self.safe_turns_of(piece))
+
+    def expired_safe_pieces(self, side=None):
+        """当前方已用满 5 回合停留额度、仍留在安全区内的棋子。"""
+        side = side or self.turn
+        res = []
+        for p in self.pieces:
+            if p["side"] != side or p.get("dead"):
+                continue
+            node = p.get("node")
+            if node and self.is_safe_zone(node, side) and self.safe_turns_of(p) >= SAFE_MAX_TURNS:
+                res.append(p)
+        return res
+
+    def _safe_exit_dests(self, piece):
+        """已用满 5 回合的棋子可离开安全区的落点（忽略安全区限制后的合法落点）。"""
+        if not piece.get("node"):
+            return {}
+        raw = self.legal_dests(piece["node"], _raw=True)
+        return {k: v for k, v in raw.items() if not self.is_safe_zone(k, piece["side"])}
+
+    def must_exit_safe_now(self, side=None):
+        """当前方是否有满 5 回合的棋子且此刻能离开安全区：必须优先移出该棋子。"""
+        side = side or self.turn
+        if self.phase != "play" or self.winner is not None:
+            return []
+        if self.airborne_piece(side) is not None or self.forced_dismount(side) is not None:
+            return []
+        expired = self.expired_safe_pieces(side)
+        if not expired:
+            return []
+        for p in expired:
+            if self._safe_exit_dests(p):
+                return expired
+        return []
 
     def airborne_piece(self, side):
         if self.phase != "play":
@@ -142,6 +192,8 @@ class GameState:
             return None, False
         if fac is not None and fac[0] == "hq" and fac[1] != piece["side"]:
             return None, False              # 敌方大本营不可进入
+        if safe and int(piece.get("safe_turns", 0)) >= SAFE_MAX_TURNS:
+            return None, False              # 安全区累计停留已满 5 回合，终身不能再进入
         return "move", True
 
     def _dests_from_cannon(self, node, piece):
@@ -166,7 +218,7 @@ class GameState:
                     dests[c] = "capture"
         return dests
 
-    def legal_dests(self, node):
+    def legal_dests(self, node, _raw=False):
         """返回 {目标格: 类型}，类型: move/capture/suicide/flag/mount/dismount"""
         if self.phase != "play" or self.winner is not None:
             return {}
@@ -178,10 +230,14 @@ class GameState:
         fc = self.forced_dismount(self.turn)
         if fc is not None and node != fc:
             return {}                       # 5 炮打完，必须下炮台
+        must = [] if _raw else self.must_exit_safe_now(self.turn)
+        if must and node not in {q["node"] for q in must}:
+            return {}                       # 安全区停留已满 5 回合，必须先移出
         if node in CANNON_BY_ID:
             if p["kind"] not in MOVABLE:
                 return {}
-            return self._dests_from_cannon(node, p)
+            dests = self._dests_from_cannon(node, p)
+            return dests
         if p["kind"] not in MOVABLE:
             return {}
         ci, ri = GRID_INDEX[node]
@@ -245,6 +301,8 @@ class GameState:
             cid = NODE_CANNON[node]
             if self.piece_at(cid) is None:
                 dests[cid] = "mount"
+        if must and node in {q["node"] for q in must}:
+            dests = {k: v for k, v in dests.items() if not self.is_safe_zone(k, p["side"])}
         return dests
 
     def forced_dismount(self, side=None):
@@ -264,6 +322,8 @@ class GameState:
             return False
         if self.forced_dismount(self.turn) is not None:
             return False
+        if self.must_exit_safe_now(self.turn) or self.expired_safe_pieces(self.turn):
+            return False
         p = self.piece_at(cid)
         return (p is not None and p["side"] == self.turn and cid in self.shots
                 and self.shots[cid] > 0)
@@ -274,6 +334,8 @@ class GameState:
         if self.airborne_piece(self.turn) is not None:
             return False
         if self.forced_dismount(self.turn) is not None:
+            return False
+        if self.must_exit_safe_now(self.turn) or self.expired_safe_pieces(self.turn):
             return False
         p = self.piece_at(node)
         return (p is not None and p["side"] == self.turn and node in ALL_AIRPORTS
@@ -304,7 +366,48 @@ class GameState:
             self.phase = "over"
             self.add_log("对局结束：" + ("白方胜" if w == "white" else "黑方胜" if w == "black" else "双方同归于尽"))
             return
+        # 安全区停留计数：己方回合结束时仍在大本营/营内的己方棋子累计 +1（终身累计，封顶 5）
+        for p in self.pieces:
+            if p["side"] != self.turn or p.get("dead"):
+                continue
+            node = p.get("node")
+            if not node or not self.is_safe_zone(node, self.turn):
+                continue
+            cur = self.safe_turns_of(p)
+            if cur < SAFE_MAX_TURNS:
+                p["safe_turns"] = cur + 1
+                if cur + 1 == SAFE_MAX_TURNS:
+                    fac = FACILITY.get(node)
+                    zone_cn = "大本营" if fac and fac[0] == "hq" else "营"
+                    self.add_log(f"{SIDE_CN[self.turn]} {PIECE_CN[p['kind']]} 在{zone_cn}已累计停留 "
+                                 f"{SAFE_MAX_TURNS} 回合，下回合必须离开安全区")
+            else:
+                p["safe_turns"] = SAFE_MAX_TURNS
         self.turn = "black" if self.turn == "white" else "white"
+
+    def end_by_surrender(self, side):
+        """对方同意认输后，由 resign 的一方判负（不要求必须轮到该方）。"""
+        if self.phase == "over":
+            return False, "对局已结束"
+        if self.phase not in ("play",):
+            return False, "布阵阶段不能认输"
+        if side not in ("white", "black"):
+            return False, "无效阵营"
+        self.winner = "black" if side == "white" else "white"
+        self.phase = "over"
+        self.add_log(f"{SIDE_CN[side]}认输，{SIDE_CN[self.winner]}胜")
+        return True, "认输"
+
+    def end_by_draw(self):
+        """双方同意求和后立即判平局。"""
+        if self.phase == "over":
+            return False, "对局已结束"
+        if self.phase != "play":
+            return False, "对局尚未开始"
+        self.winner = "draw"
+        self.phase = "over"
+        self.add_log("双方同意和棋，平局")
+        return True, "和棋"
 
     def _remove(self, piece):
         piece["node"] = None
@@ -339,10 +442,7 @@ class GameState:
             return False, "布阵阶段只能摆放棋子"
 
         if t == "surrender":
-            self.winner = "black" if self.turn == "white" else "white"
-            self.phase = "over"
-            self.add_log(f"{SIDE_CN[self.turn]}认输，{SIDE_CN[self.winner]}胜")
-            return True, "认输"
+            return self.end_by_surrender(self.turn)
 
         side = self.turn
 
@@ -351,12 +451,16 @@ class GameState:
                 return False, "空中的棋子必须先降落"
             if self.forced_dismount(side) is not None:
                 return False, "5 炮已打完，必须下炮台"
+            if self.expired_safe_pieces(side):
+                return False, "安全区棋子已满5回合，必须先离开安全区（出口被堵请先移开挡路棋子）"
             self.add_log(f"{SIDE_CN[side]} 原地待命")
             self._end_turn()
             return True, "待命"
 
         if t == "takeoff":
             node = action["from"]
+            if self.expired_safe_pieces(side):
+                return False, "安全区棋子已满5回合，必须先离开安全区（出口被堵请先移开挡路棋子）"
             if not self.can_takeoff(node):
                 return False, "不能起飞"
             p = self.alive_at(node)
@@ -390,6 +494,8 @@ class GameState:
 
         if t == "fire":
             cid = action["from"]
+            if self.expired_safe_pieces(side):
+                return False, "安全区棋子已满5回合，必须先离开安全区（出口被堵请先移开挡路棋子）"
             if not self.can_fire(cid):
                 return False, "无法开火"
             p = self.piece_at(cid)
@@ -424,6 +530,15 @@ class GameState:
             p = self.piece_at(src)
             if p is None or p["side"] != side:
                 return False, "这不是你的棋子"
+            must = self.must_exit_safe_now(side)
+            if must:
+                if src not in {q["node"] for q in must}:
+                    return False, "有棋子安全区已满5回合，必须先将其移出安全区"
+                if self.is_safe_zone(dst, side):
+                    return False, "该棋子安全区已满5回合，必须离开安全区"
+            if (self.is_safe_zone(dst, p["side"])
+                    and self.safe_turns_of(p) >= SAFE_MAX_TURNS):
+                return False, "该棋子安全区停留已满5回合，终身不能再进入"
             dests = self.legal_dests(src)
             if dst not in dests:
                 return False, "不合法走法"
@@ -487,6 +602,8 @@ class GameState:
     def from_dict(cls, d):
         s = cls.__new__(cls)
         s.pieces = [dict(p) for p in d["pieces"]]
+        for p in s.pieces:
+            p.setdefault("safe_turns", 0)
         s.next_id = max([p["id"] for p in s.pieces] + [-1]) + 1
         s.phase = d["phase"]
         s.turn = d["turn"]

@@ -457,6 +457,9 @@ def _score_dest(state, src, dst, typ, piece, enemy_goal=None):
     if kind == "KING":
         if dst in CAMPS or dst == HQS.get(side):
             score += 48.0                    # 营/大本营安全闭锁
+            used = int(piece.get("safe_turns", 0))
+            if used >= 3:
+                score -= (used - 2) * 10.0    # 安全区额度将满，避免久留
         dmin = _nearest_enemy_distance(state, dst, side)
         score += min(dmin, 5) * 5.5
         return score
@@ -468,6 +471,10 @@ def _score_dest(state, src, dst, typ, piece, enemy_goal=None):
         score += (_dist(src, goal) - _dist(dst, goal)) * 1.75
     if dst in CAMPS:
         score += 2.5
+    if dst in CAMPS or dst == HQS.get(side):
+        used = int(piece.get("safe_turns", 0))
+        if used >= 3:
+            score -= (used - 2) * 8.0     # 安全区额度将满，避免再钻进去
     if typ == "move":
         score += _plane_setup_bonus(state, side, src, dst, piece)
         score += _cannon_setup_bonus(state, side, src, dst, piece)
@@ -496,6 +503,7 @@ def _gen_candidates(state, side, only_from=None, include_stay=True):
         only_from = fc
         include_stay = False
 
+    must_exit = state.must_exit_safe_now(side)
     for p in state.pieces:
         if p["side"] != side or p.get("dead"):
             continue
@@ -530,7 +538,7 @@ def _gen_candidates(state, side, only_from=None, include_stay=True):
             out.append(({"type": "takeoff", "from": node},
                         _takeoff_score(state, node, p), p))
 
-    if include_stay and fc is None:
+    if include_stay and fc is None and not must_exit and not state.expired_safe_pieces(side):
         out.append(({"type": "stay"}, 0.0, None))
     return out
 
@@ -791,3 +799,48 @@ def choose_action(state, level=3):
         return {"type": "stay"}
     act = _search_root(state, side, level)
     return act if act is not None else cands[0][0]
+
+
+def evaluate_position(state, side):
+    """从 side 视角评估局面分值（正数表示 side 占优），供人机判断是否同意对局请求。"""
+    if state is None or state.phase != "play":
+        return 0.0
+    return float(_eval_state(state, side))
+
+
+def decide_request(kind, state, side, level=3):
+    """人机自主决定是否同意对方的「重开 / 认输 / 求和」请求。
+
+    返回 (accepted: bool, reason: str)。等级越低越随和、越容易同意；
+    等级越高越看重局面优势，越不愿意在占优时放弃对局。
+    """
+    lv = max(1, min(5, int(level)))
+    if state is None or state.phase != "play" or state.winner is not None:
+        return False, "当前不在对局中"
+    score = evaluate_position(state, side)
+
+    if kind == "draw":
+        # 1 级最随和；5 级只有在明显劣势时才愿意和棋
+        thresholds = {1: 120.0, 2: 45.0, 3: 0.0, 4: -50.0, 5: -100.0}
+        ok = score <= thresholds[lv]
+        if ok:
+            return True, "电脑同意和棋。"
+        return False, "电脑认为自己局面不差，拒绝求和，对局继续。"
+
+    if kind == "restart":
+        # 1 级基本都同意；等级越高越不愿在占优时重开
+        thresholds = {1: 1e9, 2: 200.0, 3: 80.0, 4: 0.0, 5: -80.0}
+        ok = score <= thresholds[lv]
+        if ok:
+            return True, "电脑同意重开。"
+        return False, "电脑认为自己局面占优，拒绝重开，对局继续。"
+
+    if kind == "surrender":
+        # 3~5 级会接受任何认输；低等级在自认为大劣时可能拒绝，继续对弈
+        floors = {1: -120.0, 2: -200.0, 3: -1e9, 4: -1e9, 5: -1e9}
+        ok = score >= floors[lv]
+        if ok:
+            return True, "电脑接受认输。"
+        return False, "电脑觉得胜负未定，拒绝接受认输，对局继续。"
+
+    return False, "未知请求"

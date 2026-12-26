@@ -13,9 +13,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from config import (COLS, ROWS, ROW_TYPE, COL_TYPE, CANNONS, CANNON_BY_ID, MAX_SHOTS,
                     GRID_INDEX, cannon_corners, death_zone, NODE_CANNON, FACILITY,
                     PIECE_COUNT, PIECE_CN, PIECE_GLYPH, SIDE_CN, MOVABLE,
-                    setup_allowed, ALL_AIRPORTS)
+                    setup_allowed, ALL_AIRPORTS, SAFE_MAX_TURNS)
 from engine import GameState
 import ai as ai_mod
+import tutorial as tutorial_mod
 from net import NetSession, local_ip
 
 SW, SH = 1180, 860
@@ -93,6 +94,9 @@ NET_GUIDE_STEPS = [
 # 电脑“思考”时长（秒）：3~5 级先展示思考状态再行动，等级越高思考越久
 AI_THINK_TIME = {1: 0.35, 2: 0.55, 3: 1.3, 4: 2.0, 5: 2.8}
 
+# 对局请求（重开 / 求和 / 认输）均需对方同意
+REQUEST_CN = {"restart": "重开", "surrender": "认输", "draw": "求和"}
+
 
 class App:
     def __init__(self):
@@ -119,10 +123,20 @@ class App:
         self.ai_thinking = False    # 电脑是否正处于“思考”阶段（3~5 级先思考再落子）
         self.ai_level = 3           # 人机难度 1~5（开局前选择）
         self.awaiting = False
+        self.pending_request = None  # 待处理的 重开/求和/认输 请求：{kind, from, outgoing}
         self.running = True
         self.menu_buttons = []
         self.guide_return = "menu"
         self.guide_note = ""
+        # 新手交互教学
+        self.tut_level = tutorial_mod.DEFAULT_LEVEL
+        self.tut_steps = tutorial_mod.get_steps(self.tut_level)
+        self.tut_index = 0
+        self.tut_stage = 0
+        self.tut_done = False
+        self.tut_finished = False
+        self.tut_feedback = ""
+        self.tut_feedback_kind = "idle"
         # 最后一步标记与吃子 / 开炮 / 飞机动效
         self.effects = []
         self.last_seen_seq = 0
@@ -200,6 +214,24 @@ class App:
             y += line_h
         return y
 
+    def wrapped_line_count(self, s, font, width):
+        """估算文字按宽度折行后的行数（与 draw_wrapped 规则一致）。"""
+        lines, cur = 1, ""
+        for ch in s:
+            if ch == "\n":
+                lines += 1
+                cur = ""
+                continue
+            if font.size(cur + ch)[0] > width and cur:
+                lines += 1
+                cur = ch
+            else:
+                cur += ch
+        return lines
+
+    def wrapped_height(self, s, font, width, line_h):
+        return self.wrapped_line_count(s, font, width) * line_h
+
     def add_button(self, key, rect, label, enabled=True, color=(66, 110, 180),
                    text_color=(255, 255, 255), font=None):
         """简约扁平按钮：悬停略微提亮，禁用为暖灰"""
@@ -241,6 +273,35 @@ class App:
         rect = pygame.Rect(rect)
         self.buttons.append((rect, key, enabled))
         self.draw_soft_button(rect, label, font=font, enabled=enabled)
+
+    def add_soft_option(self, key, rect, label, font=None):
+        """教学判断选项：浅底细描边，可自动折成两行并上下居中。"""
+        rect = pygame.Rect(rect)
+        self.buttons.append((rect, key, True))
+        font = font or self.f_small
+        hover = rect.collidepoint(self.mouse_pos)
+        bg = (219, 233, 227) if hover else C_ACCENT_SOFT
+        edge = C_ACCENT if hover else C_ACCENT_LINE
+        pygame.draw.rect(self.screen, bg, rect, border_radius=10)
+        pygame.draw.rect(self.screen, edge, rect, width=1, border_radius=10)
+        text_w = rect.w - 28
+        lines, cur = [], ""
+        for ch in label:
+            if font.size(cur + ch)[0] > text_w and cur:
+                lines.append(cur)
+                cur = ch
+            else:
+                cur += ch
+        if cur:
+            lines.append(cur)
+        line_h = 22
+        ty = rect.y + (rect.h - len(lines) * line_h) // 2
+        for line in lines:
+            img = font.render(line, True, C_ACCENT)
+            r = img.get_rect()
+            r.midtop = (rect.centerx, ty)
+            self.screen.blit(img, r)
+            ty += line_h
 
     # ================= 主循环 =================
     def present(self):
@@ -307,6 +368,7 @@ class App:
             ("hotseat", "双人模式（同一台电脑）", "白方先布阵，黑方后布阵，轮流落子"),
             ("host", "创建联机房间（主机 · 白方）", "同一 WiFi 可直接联机；不同 WiFi 请先安装免费组网工具"),
             ("join", "加入联机房间（客户端 · 黑方）", "输入主机 IP（可带 :50007）；不同 WiFi 请先用免费组网工具"),
+            ("tutorial", "新手教学（交互式）", "3 档教程：概括 / 中等 / 详细 + v1.2.0 新变化专栏"),
         ]
 
     def draw_menu(self):
@@ -319,24 +381,25 @@ class App:
                   self.f_body, C_SUB, SW // 2, 172, center=True)
         items = self.menu_items()
         self.menu_buttons = []
-        bw, bh, gap = 600, 78, 14
+        bw, bh, gap = 600, 72, 10
         x0 = (SW - bw) // 2
-        y0 = 228
+        y0 = 214
         for i, (key, title, sub) in enumerate(items):
-            r = pygame.Rect(x0, y0 + i * (bh + gap), bw, bh)
+            ry = y0 + i * (bh + gap)
+            r = pygame.Rect(x0, ry, bw, bh)
             hover = r.collidepoint(self.mouse_pos)
             self.card(r, fill=(253, 254, 251) if hover else C_CARD,
                       border=C_ACCENT_LINE if hover else C_LINE, radius=16, shadow=True)
             # 左侧序号
             self.text(f"0{i + 1}", self.f_tiny, C_ACCENT_LINE if not hover else C_ACCENT,
-                      x0 + 24, y0 + i * (bh + gap) + 20)
+                      x0 + 24, ry + 18)
             self.text(title, self.f_h2, C_ACCENT if hover else C_TEXT,
-                      x0 + 66, y0 + i * (bh + gap) + 12)
-            self.text(sub, self.f_small, C_SUB, x0 + 68, y0 + i * (bh + gap) + 46)
+                      x0 + 66, ry + 8)
+            self.text(sub, self.f_small, C_SUB, x0 + 68, ry + 42)
             if hover:
-                self.text("→", self.f_h2, C_ACCENT, r.right - 26, r.y + 24, right=True)
+                self.text("→", self.f_h2, C_ACCENT, r.right - 26, ry + 21, right=True)
             self.menu_buttons.append((r, key))
-        qr = pygame.Rect((SW - 220) // 2, y0 + 4 * (bh + gap) + 10, 220, 48)
+        qr = pygame.Rect((SW - 220) // 2, y0 + len(items) * (bh + gap) + 8, 220, 48)
         hover = qr.collidepoint(self.mouse_pos)
         pygame.draw.rect(self.screen, (250, 241, 238) if hover else C_CARD, qr,
                          border_radius=24)
@@ -346,7 +409,7 @@ class App:
         self.menu_buttons.append((qr, "quit"))
 
         # 联机提示 + 免费组网工具入口（浅底细描边，不抢主菜单视觉）
-        notice = pygame.Rect(x0, 664, bw, 64)
+        notice = pygame.Rect(x0, 688, bw, 64)
         self.card(notice, fill=C_PANEL, border=C_LINE, radius=14, shadow=False)
         pygame.draw.rect(self.screen, C_ACCENT_LINE, (notice.x + 14, notice.y + 13, 3, 38), border_radius=2)
         self.text("只有同一 WiFi 下的两台电脑才能直接联机", self.f_small, C_TEXT, notice.x + 28, notice.y + 9)
@@ -363,11 +426,11 @@ class App:
         self.menu_buttons.append((guide_rect, "net_guide"))
 
         # 规则速览卡片
-        tip_rect = pygame.Rect(x0, 738, bw, 98)
+        tip_rect = pygame.Rect(x0, 760, bw, 88)
         self.card(tip_rect, fill=C_PANEL, border=None, radius=14, shadow=False)
-        tip = ("规则速览：高铁无限行进可转弯 · 铁路无限行进不转弯（到点停一回合）· 高速公路 ≤5 格 · 公路 1 格 ｜ "
-               "王无战斗力、可被任何棋子吃；兵可吃后和王 ｜ 拔旗或杀王获胜 ｜ 大本营与营为安全闭锁")
-        self.draw_wrapped(tip, self.f_small, C_SUB, x0 + 22, 748, bw - 44, 24)
+        tip = ("规则速览：高铁可转弯不限格 · 铁路直行不转弯 · 高速≤5格 · 公路1格 ｜ "
+               "兵可吃后和王 ｜ 拔旗/杀王获胜 ｜ 安全区每棋子终身最多停留5回合")
+        self.draw_wrapped(tip, self.f_small, C_SUB, x0 + 22, 769, bw - 44, 23)
 
     # ================= 免费组网工具指引 =================
     def open_url(self, url):
@@ -543,6 +606,476 @@ class App:
                   br.centerx, br.y + 11, center=True)
         self.menu_buttons.append((br, "back_menu"))
 
+    # ================= 新手交互教学 =================
+    def open_tutorial_select(self):
+        """进入教学档位选择页（概括性 / 中等 / 详细）。"""
+        if self.net:
+            try:
+                self.net.close()
+            except Exception:
+                pass
+        self.net = None
+        self.mode = None
+        self.state = None
+        self.selected = None
+        self.dests = {}
+        self.effects = []
+        self.ai_thinking = False
+        self.awaiting = False
+        self.tut_finished = False
+        self.scene = "tutorial_select"
+        self.message = ""
+
+    def start_tutorial(self, level=None):
+        """从选择页进入指定档位的交互式新手教学。"""
+        if self.net:
+            try:
+                self.net.close()
+            except Exception:
+                pass
+        self.net = None
+        self.mode = "tutorial"
+        self.ai_thinking = False
+        self.awaiting = False
+        self.tut_level = level if level in tutorial_mod.LEVELS else tutorial_mod.DEFAULT_LEVEL
+        self.tut_steps = tutorial_mod.get_steps(self.tut_level)
+        self.tut_index = 0
+        self.tut_stage = 0
+        self.tut_done = False
+        self.tut_finished = False
+        self.load_tutorial_step()
+
+    def tutorial_total(self):
+        return len(self.tut_steps)
+
+    def tutorial_step(self):
+        return self.tut_steps[min(self.tut_index, len(self.tut_steps) - 1)]
+
+    def load_tutorial_step(self):
+        self.tut_stage = 0
+        self.tut_done = False
+        self.tut_finished = False
+        step = self.tutorial_step()
+        self.state = tutorial_mod.build_step_state(step)
+        self.selected = None
+        self.dests = {}
+        self.setup_kind = "QUEEN"
+        self.message = ""
+        self.effects = []
+        self.last_seen_seq = 0
+        self.ai_next_time = 0.0
+        self.tut_feedback = "先读懂「规则精讲」，再在棋盘上亲手验证或在右侧做出判断。"
+        self.tut_feedback_kind = "idle"
+        self.scene = "tutorial"
+
+    def tutorial_back_to_menu(self):
+        self.state = None
+        self.selected = None
+        self.dests = {}
+        self.effects = []
+        self.mode = None
+        self.tut_finished = False
+        self.scene = "menu"
+
+    def tutorial_restart_step(self):
+        if self.tut_finished:
+            self.start_tutorial(self.tut_level)
+        else:
+            self.load_tutorial_step()
+
+    def tutorial_prev(self):
+        """上一步：从完成页可回到最后一页；第一页时按钮禁用。"""
+        if self.tut_finished:
+            self.tut_finished = False
+            self.load_tutorial_step()
+            return
+        if self.tut_index > 0:
+            self.tut_index -= 1
+            self.load_tutorial_step()
+
+    def tutorial_next(self):
+        """下一步始终可用：允许按自己的节奏跳过尚未操作/判断的页面。"""
+        if self.tut_finished:
+            return
+        if self.tut_index + 1 >= self.tutorial_total():
+            self.tut_finished = True
+            self.selected = None
+            self.dests = {}
+            self.tut_feedback = ""
+            return
+        self.tut_index += 1
+        self.load_tutorial_step()
+
+    def tutorial_set_feedback(self, kind, text):
+        self.tut_feedback_kind = kind
+        self.tut_feedback = text
+
+    def tutorial_stage_complete(self, step):
+        """当前阶段完成：还有下一阶段就推进，否则整步完成。"""
+        stages = tutorial_mod.stages_of(step)
+        if self.tut_stage + 1 < len(stages):
+            done_msg = tutorial_mod.progress_text(step, self.tut_stage)
+            self.tut_stage += 1
+            self.tutorial_set_feedback("ok", done_msg or "这一步完成了，继续按规则进行下一回合。")
+            return
+        self.tut_done = True
+        self.tutorial_set_feedback("ok", step["success"])
+
+    def tutorial_answer(self, option_index):
+        """规则判断题：选对才完成本步，选错给出原因并可重选。"""
+        if self.tut_finished or self.tut_done or self.state is None:
+            return
+        step = self.tutorial_step()
+        if step.get("kind") != "quiz":
+            return
+        options = step.get("options", [])
+        if not (0 <= option_index < len(options)):
+            return
+        _label, correct, why = options[option_index]
+        if correct:
+            self.tut_done = True
+            self.tutorial_set_feedback("ok", why)
+        else:
+            self.tutorial_set_feedback("warn", why + " 再想一想，重新选择。")
+
+    def tutorial_after_click(self, clicked_node=None):
+        """棋盘点击后更新教学提示（坐标点击、动作阶段纠错）。"""
+        if self.tut_finished or self.tut_done or self.state is None:
+            return
+        step = self.tutorial_step()
+        if step.get("kind") != "action":
+            return
+        stage = tutorial_mod.stage_at(step, self.tut_stage)
+        expected = stage.get("expect")
+        if expected and expected[0] == "find":
+            want = expected[1]
+            if clicked_node == want:
+                self.tutorial_stage_complete(step)
+            elif clicked_node is None:
+                self.tutorial_set_feedback("warn", "没有点到交叉点：请点击横线与纵线的交点，而不是方格中间。")
+            else:
+                self.tutorial_set_feedback("warn", f"你点的是 {clicked_node}，不是 {want}。{tutorial_mod.hint_text(step, self.tut_stage)}")
+            return
+        # 普通走棋/选炮台阶段：如果选了无关棋子，及时提醒
+        if expected and expected[0] in ("move", "fire", "takeoff"):
+            src = stage.get("focus_src") or expected[1]
+            if src and src != "*" and self.selected is not None and self.selected != src:
+                self.tutorial_set_feedback("warn", tutorial_mod.hint_text(step, self.tut_stage))
+
+    def tutorial_validate_action(self, action):
+        """教学里只允许执行当前阶段要求的动作，避免新手误走导致局面跑偏。"""
+        if self.tut_finished:
+            return False
+        if self.tut_done:
+            self.tutorial_set_feedback("idle", "本步已经完成啦，点「下一步」继续，或点「上一步」回顾。")
+            return False
+        step = self.tutorial_step()
+        if tutorial_mod.matches_action(step, self.tut_stage, action, self.state):
+            return True
+        self.tutorial_set_feedback("warn", tutorial_mod.hint_text(step, self.tut_stage))
+        return False
+
+    def tutorial_after_action(self, action):
+        step = self.tutorial_step()
+        self.tutorial_stage_complete(step)
+
+    def tutorial_focus_nodes(self):
+        """当前阶段在棋盘上应点的节点（金色脉冲光圈）。"""
+        if self.tut_finished or self.tut_done or self.state is None or not self.tut_steps:
+            return []
+        step = self.tutorial_step()
+        if step.get("kind") != "action":
+            return []
+        stage = tutorial_mod.stage_at(step, self.tut_stage)
+        expected = stage.get("expect") or (None, None, None)
+        if expected[0] in ("find", "stay"):
+            return []
+        if expected[0] == "land":
+            return []       # 空中阶段：所有可降落机场已有天蓝色“降”高亮
+        src = stage.get("focus_src") or expected[1]
+        if not src or src == "*":
+            return []
+        if self.selected == src:
+            dst = stage.get("focus_dst") or expected[2]
+            if dst and dst != "*":
+                return [(dst, stage.get("focus_label") or "走这里")]
+            return []
+        return [(src, "选它")]
+
+    def _paint_tutorial_focus(self, layer):
+        focus = self.tutorial_focus_nodes()
+        if not focus:
+            return False
+        pulse = (math.sin(time.time() * 4.2) + 1.0) / 2.0
+        for node, label in focus:
+            cx, cy = node_xy(node)
+            radius = int(30 + 4 * pulse)
+            pygame.draw.circle(layer, (*C_GOLD, 58), (cx, cy), radius, 5)
+            pygame.draw.circle(layer, (*C_GOLD, 230), (cx, cy), radius, 2)
+            self._paint_fx_text(layer, label, cx, cy - 47, (162, 118, 38), 248, self.f_tiny)
+        return True
+
+    def draw_tutorial_select(self):
+        """新手教学选择：概括性 / 中等 / 详细 + v1.2.0 新变化栏目。"""
+        self.screen.fill(C_BG)
+        self.menu_buttons = []
+        pygame.draw.rect(self.screen, C_ACCENT, (SW // 2 - 18, 34, 36, 4), border_radius=2)
+        self.text("新手教学 · 选择教程", self.f_title, C_TEXT, SW // 2, 52, center=True)
+        self.text("三档从零讲起：概括 / 中等 / 详细；另有「v1.2.0 新变化」专栏集中讲解本次更新",
+                  self.f_body, C_SUB, SW // 2, 112, center=True)
+        bw, bh, gap = 780, 122, 12
+        x0 = (SW - bw) // 2
+        y0 = 148
+        edge_colors = {
+            "summary": (124, 154, 126),
+            "medium": (58, 100, 104),
+            "detail": (178, 130, 76),
+            "whatsnew": (176, 92, 72),
+        }
+        for i, key in enumerate(tutorial_mod.LEVEL_ORDER):
+            info = tutorial_mod.LEVELS[key]
+            r = pygame.Rect(x0, y0 + i * (bh + gap), bw, bh)
+            hover = r.collidepoint(self.mouse_pos)
+            edge = edge_colors.get(key, C_ACCENT)
+            self.card(r, fill=(253, 254, 251) if hover else C_CARD,
+                      border=edge if hover else C_LINE, radius=18, shadow=True,
+                      width=2 if hover else 1)
+            # 左侧档位徽章
+            bcx, bcy = r.x + 50, r.centery
+            pygame.draw.circle(self.screen, edge, (bcx, bcy), 26)
+            badge = "新" if key == "whatsnew" else str(i + 1)
+            num = self.f_h2.render(badge, True, (255, 255, 253))
+            self.screen.blit(num, num.get_rect(center=(bcx, bcy)))
+            self.text(info["name"], self.f_h2, C_TEXT, r.x + 96, r.y + 12)
+            # 页数徽标
+            pill = pygame.Rect(r.right - 140, r.y + 14, 96, 26)
+            pygame.draw.rect(self.screen, C_ACCENT_SOFT, pill, border_radius=13)
+            self.text(f"共 {info['pages']} 页", self.f_tiny, C_ACCENT,
+                      pill.centerx, pill.y + 5, center=True)
+            self.draw_wrapped(info["desc"], self.f_small, C_SUB,
+                              r.x + 98, r.y + 54, bw - 156, 23)
+            self.text("›", self.f_h1, edge if hover else C_LINE,
+                      r.right - 26, r.y + 44, right=True)
+            self.menu_buttons.append((r, f"tut_level_{key}"))
+        br = pygame.Rect((SW - 240) // 2,
+                         y0 + len(tutorial_mod.LEVEL_ORDER) * (bh + gap) + 12, 240, 48)
+        hover = br.collidepoint(self.mouse_pos)
+        pygame.draw.rect(self.screen, C_CARD if not hover else (250, 241, 238), br,
+                         border_radius=24)
+        pygame.draw.rect(self.screen, C_LINE, br, width=1, border_radius=24)
+        self.text("返回主菜单", self.f_body, C_SUB if not hover else C_TERRA,
+                  br.centerx, br.y + 11, center=True)
+        self.menu_buttons.append((br, "back_menu"))
+
+    def draw_tutorial(self):
+        self.screen.fill(C_BG)
+        self.buttons = []
+        self.tray_rects = []
+        if self.state is None:
+            return
+        self.draw_board()
+        self.draw_tutorial_sidebar()
+
+    def _draw_tutorial_nav(self, x, w, nav_y=798):
+        """每一页（含完成页）都固定显示：重做 / 上一步 / 下一步 / 主菜单。"""
+        restart_label = "再学一遍" if self.tut_finished else "重做本步"
+        prev_enabled = self.tut_finished or self.tut_index > 0
+        next_enabled = not self.tut_finished
+        self.add_soft_button("tut_restart", (x, nav_y, 84, 40), restart_label,
+                             enabled=True, font=self.f_small)
+        self.add_soft_button("tut_prev", (x + 90, nav_y, 104, 40), "上一步",
+                             enabled=prev_enabled, font=self.f_small)
+        self.add_button("tut_next", (x + 200, nav_y, 140, 40), "下一步",
+                        enabled=next_enabled, color=C_ACCENT, font=self.f_small)
+        self.add_soft_button("tut_back", (x + 346, nav_y, 90, 40), "主菜单",
+                             enabled=True, font=self.f_small)
+        self._tut_layout_bottom = nav_y + 40
+
+    def draw_tutorial_sidebar(self):
+        st = self.state
+        s = self.screen
+        panel = pygame.Rect(SX - 14, 8, SW - SX + 6, SH - 16)
+        self.card(panel, fill=C_CARD, border=C_LINE, radius=22, shadow=True)
+        x, w = SX, 436
+        y = 22
+        pygame.draw.rect(s, C_ACCENT, (x, y + 4, 4, 22), border_radius=2)
+        self.text("新手教学 · 交互式", self.f_h2, C_TEXT, x + 14, y)
+        info = tutorial_mod.LEVELS.get(self.tut_level, tutorial_mod.LEVELS[tutorial_mod.DEFAULT_LEVEL])
+        total = max(1, self.tutorial_total())
+        if self.tut_finished:
+            self.text("已完成", self.f_small, C_ACCENT, x + w, y + 7, right=True)
+        else:
+            self.text(f"{info['short']} · {self.tut_index + 1}/{total} 步",
+                      self.f_small, C_SUB, x + w, y + 7, right=True)
+        # 进度条
+        py = y + 42
+        pygame.draw.rect(s, C_DISABLED, (x, py, w, 6), border_radius=3)
+        if self.tut_finished:
+            frac = 1.0
+        else:
+            frac = (self.tut_index + (1.0 if self.tut_done else 0.35)) / total
+        if frac > 0:
+            pygame.draw.rect(s, C_ACCENT, (x, py, max(6, int(w * frac)), 6), border_radius=3)
+        y = 78
+        pygame.draw.line(s, C_LINE, (x, y), (x + w, y), 1)
+        y = 90
+        if self.tut_finished:
+            self.draw_tutorial_finished(x, y, w)
+            return
+        step = self.tutorial_step()
+        kind = step.get("kind", "action")
+        self.text(self.fit_text(step["title"], self.f_h2, w - 10), self.f_h2, C_TEXT, x, y)
+        y += 38
+
+        # ---------- 规则精讲（本步重点，放在最前面） ----------
+        rules = step.get("rules", [])
+        bullet_w = w - 46
+        line_h = 23
+        total_rule_h = 0
+        blocks = []
+        for item in rules:
+            lines = self.wrapped_line_count(item, self.f_small, bullet_w)
+            blocks.append((item, lines))
+            total_rule_h += lines * line_h + 4
+        if blocks:
+            total_rule_h -= 4
+        rule_h = 34 + total_rule_h + 9
+        rr = pygame.Rect(x, y, w, rule_h)
+        self.card(rr, fill=C_PANEL, border=C_ACCENT_LINE, radius=14, shadow=False)
+        pygame.draw.rect(s, C_ACCENT, (rr.x, rr.y + 10, 4, 20), border_radius=2)
+        self.text("规则精讲", self.f_label, C_ACCENT, rr.x + 16, rr.y + 8)
+        pill = pygame.Rect(rr.right - 94, rr.y + 7, 80, 22)
+        pygame.draw.rect(s, C_ACCENT_SOFT, pill, border_radius=11)
+        self.text("本步重点", self.f_tiny, C_ACCENT, pill.centerx, pill.y + 3, center=True)
+        ry = rr.y + 34
+        for item, lines in blocks:
+            pygame.draw.circle(s, C_ACCENT_LINE, (rr.x + 18, ry + 10), 3)
+            self.draw_wrapped(item, self.f_small, C_TEXT, rr.x + 30, ry, bullet_w, line_h)
+            ry += lines * line_h + 4
+        y = rr.bottom + 8
+
+        # ---------- 亲手验证 / 你来判断 ----------
+        is_quiz = kind == "quiz"
+        if is_quiz:
+            task_label = "你来判断"
+            task_text = step.get("question", "")
+            task_edge = (230, 208, 186)
+            task_bar = C_TERRA
+        else:
+            task_label = "亲手验证"
+            task_text = tutorial_mod.goal_text(step, self.tut_stage)
+            task_edge = (232, 222, 202)
+            task_bar = C_GOLD
+        task_lines = self.wrapped_line_count(task_text, self.f_body, w - 46)
+        task_h = 38 + task_lines * 26
+        tr = pygame.Rect(x, y, w, task_h)
+        self.card(tr, fill=(255, 253, 247), border=task_edge, radius=14, shadow=False)
+        pygame.draw.rect(s, task_bar, (tr.x + 12, tr.y + 10, 3, task_h - 20), border_radius=2)
+        self.text(task_label, self.f_label, task_bar if not is_quiz else C_TERRA, tr.x + 24, tr.y + 8)
+        self.draw_wrapped(task_text, self.f_body, C_TEXT, tr.x + 24, tr.y + 29, w - 46, 26)
+        y = tr.bottom + 8
+
+        # ---------- 反馈 / 提示卡片 ----------
+        fb = self.tut_feedback or ""
+        fb_lines = self.wrapped_line_count(fb, self.f_small, w - 42) if fb else 1
+        fb_h = max(58, 35 + fb_lines * 22)
+        if self.tut_feedback_kind == "ok":
+            fill, edge, label, lc, tc = C_ACCENT_SOFT, C_ACCENT_LINE, "完成 / 进展", C_ACCENT, C_ACCENT
+        elif self.tut_feedback_kind == "warn":
+            fill, edge, label, lc, tc = (253, 240, 236), (220, 160, 144), "再试一次", C_TERRA, (156, 88, 68)
+        else:
+            fill, edge, label, lc, tc = C_PANEL, C_LINE, "操作提示", C_SUB, C_SUB
+        fbrect = pygame.Rect(x, y, w, fb_h)
+        self.card(fbrect, fill=fill, border=edge, radius=14, shadow=False)
+        pygame.draw.rect(s, edge, (fbrect.x + 12, fbrect.y + 10, 3, fb_h - 20), border_radius=2)
+        self.text(label, self.f_label, lc, fbrect.x + 24, fbrect.y + 8)
+        if fb:
+            self.draw_wrapped(fb, self.f_small, tc, fbrect.x + 24, fbrect.y + 27, w - 42, 22)
+
+        # ---------- 判断选项 / 上下文动作按钮（位于固定导航栏上方） ----------
+        nav_y = 798
+        pre_bottom = fbrect.bottom
+        self._tut_overlap = False
+        if is_quiz and not self.tut_done:
+            options = step.get("options", [])
+            opt_gap = 5
+            opt_items = []
+            for i, item in enumerate(options):
+                label = f"{'ABC'[i]}. {item[0]}"
+                lines = self.wrapped_line_count(label, self.f_small, w - 28)
+                opt_items.append((label, max(34, 12 + lines * 22)))
+            total_h = sum(h for _l, h in opt_items) + opt_gap * (len(opt_items) - 1)
+            oy = max(fbrect.bottom + 10, 592)
+            oy = min(oy, nav_y - 8 - total_h)
+            if oy < fbrect.bottom + 6:
+                self._tut_overlap = True
+            yy = oy
+            for i, (label, oh) in enumerate(opt_items):
+                self.add_soft_option(f"quiz_{i}", (x, yy, w, oh), label, font=self.f_small)
+                yy += oh + opt_gap
+            pre_bottom = yy - opt_gap
+        else:
+            stage = tutorial_mod.stage_at(step, self.tut_stage)
+            expected = stage.get("expect") or (None, None, None)
+            by = max(fbrect.bottom + 10, nav_y - 8 - 46)
+            if by + 46 > nav_y - 6:
+                by = nav_y - 6 - 46
+            if by < fbrect.bottom + 6:
+                self._tut_overlap = True
+            has_ctx = False
+            if not self.tut_done:
+                if self.selected in CANNON_BY_ID and st.can_fire(self.selected):
+                    self.add_button("fire", (x, by, w, 46), "开炮（占一回合）",
+                                    enabled=True, color=C_TERRA)
+                    has_ctx = True
+                elif self.selected and st.can_takeoff(self.selected):
+                    self.add_button("takeoff", (x, by, w, 46), "在此机场起飞（占一回合）",
+                                    enabled=True, color=C_ACCENT, font=self.f_small)
+                    has_ctx = True
+                elif expected[0] == "stay":
+                    self.add_soft_button("stay", (x, by, w, 46), "待命（跳过回合）",
+                                         enabled=True, font=self.f_body)
+                    has_ctx = True
+            if has_ctx:
+                pre_bottom = by + 46
+        self._tut_pre_nav_bottom = pre_bottom
+        self._draw_tutorial_nav(x, w, nav_y)
+
+    def draw_tutorial_finished(self, x, y, w):
+        info = tutorial_mod.LEVELS.get(self.tut_level, tutorial_mod.LEVELS[tutorial_mod.DEFAULT_LEVEL])
+        self.text(self.fit_text(f"恭喜完成「{info['name']}」！", self.f_h2, w - 10),
+                  self.f_h2, C_ACCENT, x, y)
+        y += 42
+        y = self.draw_wrapped(f"你已完成 {self.tutorial_total()} 步规则学习与亲手验证，规则都读懂了，再去实战中巩固吧！",
+                              self.f_body, C_TEXT, x, y, w, 28)
+        y += 8
+        learned = [
+            "棋盘坐标、界河、阵营与白方先手",
+            "棋子配置与明牌布阵限制",
+            "公路 / 高速 / 铁路 / 高铁走法",
+            "阻挡、不能吃的敌子与吃子等级",
+            "兵吃后 / 王无战力 / 杀王获胜",
+            "地雷碰即同归于尽；炸弹撞子才炸",
+            "安全区：空时可进、有子闭锁，每棋子终身最多停留 5 回合",
+            "炮台：登/开/下各一回合，敌我不分",
+            "机场：任意空机场起降，王不能乘机",
+            "回合待命；重开 / 求和 / 认输均需对方同意",
+            "拔旗或杀王获胜",
+            "联机：同 WiFi 直连，异 WiFi 用组网工具",
+        ]
+        box_h = 16 + len(learned) * 28 + 8
+        box = pygame.Rect(x, y, w, box_h)
+        self.card(box, fill=C_PANEL, border=C_LINE, radius=14, shadow=False)
+        ly = box.y + 12
+        for item in learned:
+            pygame.draw.circle(self.screen, C_ACCENT_LINE, (box.x + 20, ly + 10), 3)
+            self.text(self.fit_text(item, self.f_small, w - 52), self.f_small, C_TEXT,
+                      box.x + 34, ly)
+            ly += 28
+        self._tut_pre_nav_bottom = box.bottom
+        self._tut_overlap = False
+        self._draw_tutorial_nav(x, w, 798)
+
     # ================= 开局 =================
     def new_game(self, mode):
         self.mode = mode
@@ -554,6 +1087,7 @@ class App:
         self.ai_next_time = 0.0
         self.ai_thinking = False
         self.awaiting = False
+        self.pending_request = None
         self.net_status = ""
         self.effects = []
         self.last_seen_seq = 0
@@ -582,6 +1116,7 @@ class App:
         self.ai_next_time = 0.0
         self.ai_thinking = False
         self.awaiting = False
+        self.pending_request = None
         self.effects = []
         self.last_seen_seq = 0
 
@@ -610,6 +1145,8 @@ class App:
                 self.message = "对方已断开连接，无法再来一局"
 
     def can_control(self, side):
+        if self.mode == "tutorial":
+            return side == "white"
         if self.mode == "hotseat":
             return True
         if self.mode == "single":
@@ -623,6 +1160,22 @@ class App:
     def do_action(self, action):
         """发起一个动作（本地或联机）"""
         if self.state is None:
+            return
+        if self.scene == "tutorial":
+            if not self.tutorial_validate_action(action):
+                return
+            ok, msg = self.state.apply(action)
+            if not ok:
+                self.tutorial_set_feedback("warn", "这一步暂时走不了，请按提示再试一次。")
+                return
+            self.message = msg
+            self.selected = None
+            self.dests = {}
+            self.on_state_changed()
+            # 教学里白方每完成一手，黑方自动待命，方便连续学习下一手
+            if self.state.phase == "play" and self.state.turn == "black":
+                self.state.apply({"type": "stay"})
+            self.tutorial_after_action(action)
             return
         if self.mode == "client":
             if self.awaiting:
@@ -665,6 +1218,140 @@ class App:
         if self.net and self.net.connected:
             self.net.send({"type": "state", "state": self.state.to_dict()})
 
+    # ================= 对局请求：重开 / 求和 / 认输（均需对方同意） =================
+    def request_action_enabled(self):
+        st = self.state
+        if st is None or st.phase != "play" or st.winner is not None:
+            return False
+        if self.scene != "game" or self.mode not in ("single", "hotseat", "host", "client"):
+            return False
+        if self.pending_request is not None or self.awaiting:
+            return False
+        return self.can_control(st.turn)
+
+    def request_match_action(self, kind):
+        """发起「重开 / 求和 / 认输」请求；对方同意后才生效。"""
+        if kind not in REQUEST_CN:
+            return
+        st = self.state
+        if st is None or st.phase != "play" or st.winner is not None:
+            return
+        if self.pending_request is not None:
+            self.message = "已有待处理的对局请求，请先同意或拒绝。"
+            return
+        if self.mode == "single":
+            if st.turn != "white":
+                self.message = "请等电脑行动结束后再发起请求。"
+                return
+            ok_ai, why = ai_mod.decide_request(kind, st, "black", self.ai_level)
+            responder = f"电脑（{self.ai_level}级）"
+            self.apply_request_outcome(kind, "white", ok_ai, responder=responder,
+                                       decline_msg=why, broadcast=False)
+            return
+        if self.mode == "hotseat":
+            side = st.turn
+            other = "black" if side == "white" else "white"
+            self.pending_request = {"kind": kind, "from": side, "outgoing": False}
+            self.selected = None
+            self.dests = {}
+            self.message = f"{SIDE_CN[side]}请求{REQUEST_CN[kind]}，请{SIDE_CN[other]}点击同意或拒绝"
+            return
+        if self.mode in ("host", "client"):
+            if not self.net or not self.net.connected:
+                self.message = "对方尚未连接，无法发起请求。"
+                return
+            side = self.local_side
+            if side != st.turn:
+                self.message = "请轮到自己行动时再发起请求。"
+                return
+            self.pending_request = {"kind": kind, "from": side, "outgoing": True}
+            self.selected = None
+            self.dests = {}
+            self.net.send({"type": "request", "kind": kind, "from": side})
+            if self.mode == "client":
+                self.awaiting = True
+                self.message = f"已请求{REQUEST_CN[kind]}，等待主机确认…"
+            else:
+                self.message = f"已请求{REQUEST_CN[kind]}，等待对方同意…"
+            return
+
+    def apply_request_outcome(self, kind, from_side, accepted, responder, decline_msg=None, broadcast=False):
+        st = self.state
+        if st is None or kind not in REQUEST_CN:
+            return
+        if not accepted:
+            st.add_log(f"{SIDE_CN[from_side]}请求{REQUEST_CN[kind]}，{responder}拒绝，对局继续")
+            self.message = decline_msg or f"{responder}拒绝了{REQUEST_CN[kind]}请求，对局继续。"
+            if broadcast and self.mode == "host":
+                self.broadcast_state()
+            return
+        if kind == "restart":
+            msg = f"{responder}同意重开：已重新开局，请白方先布阵"
+            self.reset_round_state(msg)
+            self.state.add_log(msg)
+            if broadcast and self.mode == "host":
+                if self.net and self.net.connected:
+                    self.net_status = "已重新开局，等待对方布阵…"
+                self.broadcast_state()
+            return
+        if kind == "surrender":
+            st.add_log(f"{responder}同意认输请求")
+            ok, _ = st.end_by_surrender(from_side)
+            if ok:
+                self.message = f"{responder}同意认输：{SIDE_CN[from_side]}认输，{SIDE_CN[st.winner]}获胜"
+            self.selected = None
+            self.dests = {}
+        elif kind == "draw":
+            ok, _ = st.end_by_draw()
+            if ok:
+                self.message = f"{responder}同意和棋：平局"
+            self.selected = None
+            self.dests = {}
+        if broadcast and self.mode == "host":
+            self.broadcast_state()
+        self.on_state_changed()
+
+    def _other_side(self, side):
+        return "black" if side == "white" else "white"
+
+    def answer_request(self, accepted):
+        """回应对方发来的重开 / 求和 / 认输请求。"""
+        pr = self.pending_request
+        if not pr or pr.get("outgoing"):
+            return
+        kind = pr["kind"]
+        from_side = pr["from"]
+        other = self._other_side(from_side)
+        if self.mode == "hotseat":
+            self.pending_request = None
+            self.apply_request_outcome(kind, from_side, accepted, responder=SIDE_CN[other],
+                                       decline_msg=f"{SIDE_CN[other]}拒绝了{REQUEST_CN[kind]}请求，对局继续。",
+                                       broadcast=False)
+            return
+        if self.mode == "client":
+            self.pending_request = None
+            if self.net and self.net.connected:
+                self.awaiting = True
+                self.net.send({"type": "request_response", "kind": kind, "accepted": bool(accepted)})
+                self.message = f"已{'同意' if accepted else '拒绝'}{REQUEST_CN[kind]}请求，等待主机同步…"
+            else:
+                self.awaiting = False
+                self.message = "对方已断开连接"
+            return
+        if self.mode == "host":
+            self.pending_request = None
+            self.host_resolve_request(kind, from_side, accepted)
+
+    def host_resolve_request(self, kind, from_side, accepted):
+        """主机作为权威端：把请求结果同步给客户端，并执行同意后的结果。"""
+        if self.net and self.net.connected:
+            self.net.send({"type": "request_result", "kind": kind,
+                           "accepted": bool(accepted), "from": from_side})
+        responder = SIDE_CN[self._other_side(from_side)]
+        self.apply_request_outcome(kind, from_side, accepted, responder=responder,
+                                   decline_msg=f"{responder}拒绝了{REQUEST_CN[kind]}请求，对局继续。",
+                                   broadcast=True)
+
     # ================= 事件 =================
     def on_event(self, ev):
         if ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE:
@@ -673,6 +1360,12 @@ class App:
                 return
             if self.scene == "netguide":
                 self.leave_net_guide()
+                return
+            if self.scene == "tutorial_select":
+                self.scene = "menu"
+                return
+            if self.scene == "tutorial":
+                self.open_tutorial_select()
                 return
             if self.scene == "game" and self.state is not None and self.state.phase in ("setup_white", "setup_black"):
                 self.back_to_menu()
@@ -692,14 +1385,34 @@ class App:
                 pass
         self.net = None
         self.state = None
+        self.pending_request = None
+        self.awaiting = False
         self.scene = "menu"
 
     def on_click(self, pos):
-        if self.scene in ("menu", "difficulty", "netguide"):
+        if self.scene in ("menu", "difficulty", "netguide", "tutorial_select"):
             for r, key in self.menu_buttons:
                 if r.collidepoint(pos):
                     self.menu_click(key)
                     break
+            return
+        if self.scene == "tutorial":
+            for rect, key, enabled in self.buttons:
+                if enabled and rect.collidepoint(pos):
+                    self.on_button(key)
+                    return
+            if not self.tut_finished and self.state is not None and self.state.phase == "play":
+                step = self.tutorial_step()
+                if step.get("kind") == "quiz":
+                    return
+                stage = tutorial_mod.stage_at(step, self.tut_stage)
+                expected = stage.get("expect") or (None, None, None)
+                clicked = self.hit_node(pos)
+                if expected[0] == "find":
+                    self.tutorial_after_click(clicked)
+                    return
+                self.click_play(pos)
+                self.tutorial_after_click(clicked)
             return
         # 游戏内按钮
         for rect, key, enabled in self.buttons:
@@ -707,6 +1420,8 @@ class App:
                 self.on_button(key)
                 return
         if self.state is None:
+            return
+        if self.pending_request is not None:
             return
         st = self.state
         if st.phase in ("setup_white", "setup_black"):
@@ -724,6 +1439,18 @@ class App:
             self.scene = "menu"
         elif key == "net_guide":
             self.open_net_guide(True)
+        elif key == "tutorial":
+            self.open_tutorial_select()
+        elif key.startswith("tut_level_"):
+            self.start_tutorial(key[len("tut_level_"):])
+        elif key == "tut_prev":
+            self.tutorial_prev()
+        elif key == "tut_next":
+            self.tutorial_next()
+        elif key == "tut_restart":
+            self.tutorial_restart_step()
+        elif key == "tut_back":
+            self.tutorial_back_to_menu()
         elif key == "netguide_download":
             self.open_url(NET_DOWNLOAD_URL)
         elif key == "netguide_tutorial":
@@ -854,15 +1581,25 @@ class App:
                 self.selected = None
                 self.dests = {}
                 return
+            must = st.must_exit_safe_now(st.turn)
+            if must and node not in {q["node"] for q in must}:
+                self.selected = None
+                self.dests = {}
+                self.message = "有棋子在安全区已停留满5回合，必须先将其移出安全区。"
+                return
             d = st.legal_dests(node)
             if p["kind"] in MOVABLE or node in CANNON_BY_ID:
                 self.selected = node
                 self.dests = d
-                if not d:
+                if st.safe_turns_of(p) >= SAFE_MAX_TURNS and st.is_safe_zone(node, st.turn):
+                    self.message = "安全区已满5回合：必须移出安全区，且该棋子终身不能再进入安全区"
+                elif not d:
                     if st.can_fire(node):
                         self.message = "已选中炮台棋子：点击“开炮”或选择下炮台位置"
                     elif node in CANNON_BY_ID:
                         self.message = "已选中炮台棋子：可点击“开炮”或“待命”"
+                    elif st.expired_safe_pieces(st.turn):
+                        self.message = "安全区棋子已满5回合且出口被堵：请先移开挡路的己方棋子"
                     else:
                         self.message = "该棋子当前没有合法落点，可点击“待命”跳过回合"
                 else:
@@ -895,19 +1632,49 @@ class App:
         elif key == "stay":
             self.do_action({"type": "stay"})
         elif key == "fire":
-            if self.selected and self.state.can_fire(self.selected):
+            if self.scene == "tutorial":
+                if self.selected and self.state.can_fire(self.selected):
+                    self.do_action({"type": "fire", "from": self.selected})
+            elif self.selected and self.state.can_fire(self.selected):
                 self.do_action({"type": "fire", "from": self.selected})
         elif key == "takeoff":
-            if self.selected and self.state.can_takeoff(self.selected):
+            if self.scene == "tutorial":
+                if self.selected and self.state.can_takeoff(self.selected):
+                    self.do_action({"type": "takeoff", "from": self.selected})
+            elif self.selected and self.state.can_takeoff(self.selected):
                 self.do_action({"type": "takeoff", "from": self.selected})
         elif key == "surrender":
-            self.do_action({"type": "surrender"})
+            self.request_match_action("surrender")
+        elif key == "req_restart":
+            self.request_match_action("restart")
+        elif key == "req_draw":
+            self.request_match_action("draw")
+        elif key == "req_surrender":
+            self.request_match_action("surrender")
+        elif key == "req_accept":
+            self.answer_request(True)
+        elif key == "req_decline":
+            self.answer_request(False)
         elif key == "setup_done":
             self.do_action({"type": "setup_done"})
         elif key == "random_setup":
             self.random_setup()
         elif key == "restart":
             self.restart_game()
+        elif key == "tut_prev":
+            self.tutorial_prev()
+        elif key == "tut_next":
+            self.tutorial_next()
+        elif key == "tut_restart":
+            self.tutorial_restart_step()
+        elif key == "tut_back":
+            self.tutorial_back_to_menu()
+        elif key.startswith("quiz_"):
+            try:
+                idx = int(key.split("_")[1])
+            except Exception:
+                return
+            self.tutorial_answer(idx)
         elif key == "net_guide":
             self.open_net_guide(True)
 
@@ -988,24 +1755,32 @@ class App:
         elif t == "_disconnected":
             if self.mode in ("host", "client"):
                 self.net_status = "对方已断开连接"
+                self.pending_request = None
+                self.awaiting = False
         elif t == "state" and self.mode == "client":
             prev_state = self.state
             prev_phase = prev_state.phase if prev_state is not None else None
             new_state = GameState.from_dict(msg["state"])
+            new_round = (prev_state is None or prev_phase == "over"
+                         or (new_state.phase == "setup_white" and prev_phase not in (None, "setup_white"))
+                         or new_state.action_seq < self.last_seen_seq)
             self.state = new_state
             self.awaiting = False
             self.selected = None
             self.dests = {}
             self.net_status = "已同步"
             # 新开局 / 首次同步只对齐序号；正常逐手同步时播放新动作动效
-            if prev_state is None or prev_phase == "over" or new_state.action_seq < self.last_seen_seq:
+            if new_round:
+                self.pending_request = None
                 self.last_seen_seq = new_state.action_seq
                 self.effects = []
+                if prev_state is not None and new_state.phase == "setup_white":
+                    self.message = "主机已重新开局，请白方先布阵"
             elif new_state.action_seq > self.last_seen_seq:
                 self.on_state_changed()
-            if self.state.phase == "setup_white" and prev_phase == "over":
-                self.message = "主机已重新开局，等待白方先布阵"
-            elif self.state.phase == "setup_black" and not self.message:
+            if new_state.phase == "over":
+                self.pending_request = None
+            elif new_state.phase == "setup_black" and not self.message:
                 self.message = "主机已布阵完成，请黑方布阵"
         elif t == "action" and self.mode == "host":
             act = msg.get("action", {})
@@ -1020,6 +1795,44 @@ class App:
             self.reset_round_state("对方请求再来一局：已重新开局，请白方先布阵")
             self.net_status = "已重新开局，等待对方布阵…"
             self.broadcast_state()
+        elif t == "request" and self.mode in ("host", "client"):
+            kind = msg.get("kind")
+            if kind not in REQUEST_CN:
+                return
+            from_side = msg.get("from") or ("black" if self.mode == "host" else "white")
+            if self.pending_request is not None:
+                if self.mode == "host" and self.net and self.net.connected:
+                    self.net.send({"type": "request_result", "kind": kind,
+                                   "accepted": False, "from": from_side})
+                return
+            self.pending_request = {"kind": kind, "from": from_side, "outgoing": False}
+            self.awaiting = False
+            self.selected = None
+            self.dests = {}
+            other = self._other_side(from_side)
+            self.message = f"{SIDE_CN[from_side]}请求{REQUEST_CN[kind]}，请{SIDE_CN[other]}点击同意或拒绝"
+        elif t == "request_response" and self.mode == "host":
+            pr = self.pending_request
+            if pr and pr.get("outgoing") and msg.get("kind") == pr["kind"]:
+                self.pending_request = None
+                self.host_resolve_request(pr["kind"], pr["from"], bool(msg.get("accepted")))
+        elif t == "request_result" and self.mode == "client":
+            kind = msg.get("kind")
+            accepted = bool(msg.get("accepted"))
+            from_side = msg.get("from") or ((self.pending_request or {}).get("from")) or "black"
+            self.pending_request = None
+            self.awaiting = False
+            if kind in REQUEST_CN:
+                other = self._other_side(from_side)
+                if accepted:
+                    if kind == "restart":
+                        self.message = f"{SIDE_CN[other]}同意重开：正在重新开局…"
+                    elif kind == "surrender":
+                        self.message = f"{SIDE_CN[other]}同意认输：{SIDE_CN[from_side]}认输，{SIDE_CN[other]}获胜"
+                    else:
+                        self.message = f"{SIDE_CN[other]}同意和棋：平局"
+                else:
+                    self.message = f"{SIDE_CN[other]}拒绝了{REQUEST_CN[kind]}请求，对局继续。"
 
     # ================= 绘制：游戏界面 =================
     def draw(self):
@@ -1029,6 +1842,10 @@ class App:
             self.draw_difficulty()
         elif self.scene == "netguide":
             self.draw_net_guide()
+        elif self.scene == "tutorial_select":
+            self.draw_tutorial_select()
+        elif self.scene == "tutorial":
+            self.draw_tutorial()
         else:
             self.draw_game()
 
@@ -1171,6 +1988,22 @@ class App:
                 pygame.draw.circle(s, (204, 164, 72), (cx, cy), 18, 2)
             g = self.f_piece.render(PIECE_GLYPH[p["kind"]], True, txt)
             s.blit(g, g.get_rect(center=(cx, cy)))
+            # 安全区停留计数角标：已停留/5
+            fac = FACILITY.get(node)
+            if fac is not None and fac[0] in ("hq", "camp") and st.is_safe_zone(node, p["side"]):
+                used = st.safe_turns_of(p)
+                if self.scene == "tutorial" and used == 0:
+                    pass                        # 教学里 0/5 不显示，避免占满棋盘；进入过再显示
+                else:
+                    full = used >= SAFE_MAX_TURNS
+                    br = pygame.Rect(cx + 8, cy - 29, 28, 18)
+                    pygame.draw.rect(s, (252, 236, 232) if full else C_ACCENT_SOFT,
+                                     br, border_radius=9)
+                    pygame.draw.rect(s, (196, 112, 94) if full else C_ACCENT_LINE,
+                                     br, width=1, border_radius=9)
+                    bi = self.f_tiny.render(f"{used}/{SAFE_MAX_TURNS}", True,
+                                            C_TERRA if full else C_ACCENT)
+                    s.blit(bi, bi.get_rect(center=br.center))
 
         # 选中圈：琥珀色细环
         if self.selected is not None and self.selected in self.gamestate_nodes_ok(st):
@@ -1181,7 +2014,13 @@ class App:
         self.draw_effects()
 
         # 底部提示
-        if st.phase in ("setup_white", "setup_black"):
+        if self.scene == "tutorial":
+            if self.tut_finished:
+                tip = "教学完成：右侧可再学一遍、回上一步或返回主菜单；也可按 Esc 重新选择教程。"
+            else:
+                tut_step = self.tutorial_step()
+                tip = "教学操作：" + tutorial_mod.goal_text(tut_step, self.tut_stage) + " ｜ 右键取消选中"
+        elif st.phase in ("setup_white", "setup_black"):
             tip = "布阵：先选兵种，再点己方半区空格摆放；点已摆放的己方棋子可收回。不能放大本营 / 营 / 机场。"
         else:
             tip = "左键选子 → 点圈落子（绿=移动 红=吃子 橙=同归于尽 紫=拔旗 蓝=上下炮台）；金圈=上一步；右键取消。"
@@ -1193,13 +2032,24 @@ class App:
             self.card(banner, fill=C_CARD, border=C_LINE, radius=20, shadow=True)
             pygame.draw.rect(s, C_ACCENT, (banner.centerx - 18, banner.y + 16, 36, 4), border_radius=2)
             w = st.winner
+            last_log = st.log[-1] if st.log else ""
             if w == "draw":
-                msg = "双方同归于尽 · 平局"
+                msg = "双方同意和棋 · 平局" if "同意和棋" in last_log else "双方同归于尽 · 平局"
             else:
-                msg = f"{SIDE_CN[w]}获胜！"
+                msg = f"{SIDE_CN[w]}获胜！" + ("（对方认输）" if "认输" in last_log else "")
             self.text(msg, self.f_big, C_TERRA if w != "draw" else C_ACCENT,
                       banner.centerx, banner.y + 32, center=True)
-            self.text("点击右侧“再来一局”或“返回菜单”", self.f_small, C_SUB,
+            if self.scene == "tutorial":
+                if self.tut_finished:
+                    sub = "恭喜完成教学！右侧可再学一遍、看回上一步或返回主菜单"
+                else:
+                    if w == "draw":
+                        sub = "本步已结束！点击右侧「下一步」完成教学"
+                    else:
+                        sub = "拔旗成功！点击右侧「下一步」完成教学"
+            else:
+                sub = "点击右侧“再来一局”或“返回菜单”"
+            self.text(sub, self.f_small, C_SUB,
                       banner.centerx, banner.y + 90, center=True)
 
     def gamestate_nodes_ok(self, st):
@@ -1408,6 +2258,10 @@ class App:
                 pygame.draw.circle(layer, (*C_AIR, 242), (ax, ay), 24, 3)
                 self._paint_small_badge(layer, ax, ay, "降", C_AIR)
                 painted = True
+
+        if self.scene == "tutorial" and self.tutorial_focus_nodes():
+            self._paint_tutorial_focus(layer)
+            painted = True
 
         if painted:
             self.screen.blit(layer, (0, 0))
@@ -1708,8 +2562,13 @@ class App:
         air = st.airborne_piece(side) if st.phase == "play" else None
         if st.phase == "over":
             w = st.winner
-            msg = "平局" if w == "draw" else f"{SIDE_CN[w]}获胜"
-            self.text(f"对局结束：{msg}", self.f_h1, C_TERRA if w != "draw" else C_ACCENT, x, y)
+            last_log = st.log[-1] if st.log else ""
+            if w == "draw":
+                msg = "平局（同意和棋）" if "同意和棋" in last_log else "平局（同归于尽）"
+            else:
+                msg = f"{SIDE_CN[w]}获胜" + ("（认输）" if "认输" in last_log else "")
+            self.text(self.fit_text(f"对局结束：{msg}", self.f_h1, 436),
+                      self.f_h1, C_TERRA if w != "draw" else C_ACCENT, x, y)
             y += 46
             if self.mode in ("single", "hotseat"):
                 self.add_button("restart", (x, y, 210, 46), "再来一局", enabled=True, color=C_ACCENT)
@@ -1721,6 +2580,43 @@ class App:
             self.add_soft_button("net_guide", (x, y, 436, 40), "安装免费组网工具",
                                  enabled=True, font=self.f_small)
             return y + 54
+
+        # 待处理的对局请求（重开 / 求和 / 认输）：未同意或拒绝前冻结棋盘操作
+        if self.pending_request is not None:
+            pr = self.pending_request
+            kind = pr["kind"]
+            from_side = pr["from"]
+            outgoing = bool(pr.get("outgoing"))
+            card_r = pygame.Rect(x, y, 436, 236)
+            self.card(card_r, fill=C_PANEL, border=C_ACCENT_LINE, radius=16, shadow=False)
+            pygame.draw.rect(self.screen, C_ACCENT, (x + 16, y + 18, 4, 22), border_radius=2)
+            if outgoing:
+                title = f"已请求{REQUEST_CN[kind]} · 等待同意"
+                sub = ("已向对方发送请求，同意后才生效。\n等待响应期间暂不能行动。"
+                       if self.mode != "client" else "已向主机发送请求，同意后才生效。\n等待响应期间暂不能行动。")
+                detail = {"restart": "同意后：清空棋盘，按当前模式重新布阵。",
+                          "surrender": f"同意后：{SIDE_CN[from_side]}判负，对方获胜。",
+                          "draw": "同意后：双方立即和棋，平局结束。"}[kind]
+                self.text(title, self.f_h2, C_TEXT, x + 30, y + 12)
+                cy = self.draw_wrapped(sub, self.f_small, C_SUB, x + 18, y + 54, 400, 23)
+                self.draw_wrapped(detail, self.f_small, C_TEXT, x + 18, cy + 4, 400, 23)
+                dots = "." * (1 + int(time.time() * 2.5) % 3)
+                self.text("等待响应中" + dots, self.f_small, C_ACCENT, x + 18, y + 190)
+            else:
+                other = self._other_side(from_side)
+                title = f"{SIDE_CN[from_side]}请求{REQUEST_CN[kind]}"
+                sub = f"请{SIDE_CN[other]}确认：同意才生效，拒绝则继续对局。"
+                detail = {"restart": "同意后：清空棋盘，按当前模式重新布阵。",
+                          "surrender": f"同意后：{SIDE_CN[from_side]}判负，{SIDE_CN[other]}获胜。",
+                          "draw": "同意后：双方立即和棋，平局结束。"}[kind]
+                self.text(title, self.f_h2, C_TEXT, x + 30, y + 12)
+                cy = self.draw_wrapped(sub, self.f_small, C_SUB, x + 18, y + 54, 400, 23)
+                self.draw_wrapped(detail, self.f_small, C_TEXT, x + 18, cy + 4, 400, 23)
+                by2 = y + 176
+                self.add_button("req_accept", (x + 12, by2, 200, 44), "同意", enabled=True, color=C_ACCENT)
+                self.add_button("req_decline", (x + 224, by2, 200, 44), "拒绝", enabled=True,
+                                color=(176, 134, 122))
+            return y + 246
 
         if not ctrl:
             if self.mode == "single" and side == "black":
@@ -1744,6 +2640,18 @@ class App:
         elif st.forced_dismount(side) is not None:
             self.text("5 炮已打完：必须选择炮台四角下炮台", self.f_body, C_TERRA, x, y)
             y += 30
+        elif st.must_exit_safe_now(side):
+            exp = st.must_exit_safe_now(side)[0]
+            fac = FACILITY.get(exp["node"])
+            zone_cn = "大本营" if fac and fac[0] == "hq" else "营"
+            self.text(f"安全区已满5回合：【{PIECE_CN[exp['kind']]}】必须移出{zone_cn}！",
+                      self.f_body, C_TERRA, x, y)
+            y += 30
+        elif st.expired_safe_pieces(side):
+            exp = st.expired_safe_pieces(side)[0]
+            self.text(f"安全区已满5回合：【{PIECE_CN[exp['kind']]}】出口被堵，请先移开挡路棋子",
+                      self.f_small, C_TERRA, x, y)
+            y += 28
 
         # 选中信息
         if self.selected is not None:
@@ -1758,6 +2666,22 @@ class App:
                     y += 52
                 else:
                     y += 30
+                    if st.is_safe_zone(self.selected, p["side"]):
+                        used = st.safe_turns_of(p)
+                        rem = st.safe_remaining(p)
+                        fac = FACILITY.get(self.selected)
+                        zone_cn = "大本营" if fac and fac[0] == "hq" else "营"
+                        if rem > 0:
+                            safe_txt = (f"安全区（{zone_cn}）已停留 {used}/{SAFE_MAX_TURNS}，"
+                                        f"剩余 {rem} 回合")
+                            safe_col = C_ACCENT
+                        else:
+                            safe_txt = (f"安全区（{zone_cn}）{used}/{SAFE_MAX_TURNS}："
+                                        f"必须离开，终身不能再进")
+                            safe_col = C_TERRA
+                        self.text(self.fit_text(safe_txt, self.f_small, 436),
+                                  self.f_small, safe_col, x, y)
+                        y += 24
                     if self.dests:
                         hn = self.hit_node(self.mouse_pos)
                         if hn in self.dests:
@@ -1778,7 +2702,8 @@ class App:
         by = y + 6
         bw, bh = 210, 46
         on_cannon = self.selected in CANNON_BY_ID
-        stay_ok = ctrl and air is None and st.forced_dismount(side) is None
+        stay_ok = (ctrl and air is None and st.forced_dismount(side) is None
+                   and not st.expired_safe_pieces(side))
         if on_cannon:
             fire_ok = ctrl and st.can_fire(self.selected)
             self.add_button("fire", (x, by, bw, bh), "开炮（占一回合）", enabled=fire_ok, color=C_TERRA)
@@ -1798,19 +2723,26 @@ class App:
                 by += 26
             by += 4
 
+        self.text("对局请求（均需对方同意）", self.f_small, C_SUB, x, by)
+        by += 24
+        req_ok = ctrl and st.phase == "play" and self.pending_request is None and not self.awaiting
+        rw = 140
+        self.add_button("req_restart", (x, by, rw, 36), "重开", enabled=req_ok,
+                        color=(120, 138, 132), font=self.f_small)
+        self.add_button("req_draw", (x + rw + 8, by, rw, 36), "求和", enabled=req_ok,
+                        color=(74, 104, 112), font=self.f_small)
+        self.add_button("req_surrender", (x + 2 * (rw + 8), by, rw, 36), "认输", enabled=req_ok,
+                        color=(176, 134, 122), font=self.f_small)
+        by += 46
         if self.mode in ("host", "client"):
-            self.add_button("surrender", (x, by, 118, 36), "认输", enabled=ctrl and st.phase == "play",
-                            color=(176, 134, 122), font=self.f_small)
-            self.add_button("back", (x + 126, by, 118, 36), "返回菜单", enabled=True,
-                            color=(166, 160, 150), font=self.f_small)
-            self.add_soft_button("net_guide", (x + 252, by, 184, 36), "安装免费组网工具",
+            self.add_button("back", (x, by, 210, 40), "返回菜单", enabled=True,
+                            color=(166, 160, 150))
+            self.add_soft_button("net_guide", (x + 226, by, 210, 40), "安装免费组网工具",
                                  enabled=True, font=self.f_small)
         else:
-            self.add_button("surrender", (x, by, 130, 36), "认输", enabled=ctrl and st.phase == "play",
-                            color=(176, 134, 122), font=self.f_small)
-            self.add_button("back", (x + 146, by, 150, 36), "返回菜单", enabled=True,
-                            color=(166, 160, 150), font=self.f_small)
-        by += 46
+            self.add_button("back", (x, by, 436, 40), "返回菜单", enabled=True,
+                            color=(166, 160, 150))
+        by += 50
         if self.message and not (self.mode == "single" and side == "black"):
             by = self.draw_wrapped(self.message, self.f_small, (156, 88, 68), x, by, 436, 24)
         return by
