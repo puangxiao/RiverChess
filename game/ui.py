@@ -45,21 +45,23 @@ FONT_CANDIDATES = [r"C:\Windows\Fonts\msyh.ttc", r"C:\Windows\Fonts\msyhbd.ttc",
                    r"C:\Windows\Fonts\simhei.ttf", r"C:\Windows\Fonts\simsun.ttc"]
 FONT_B = r"C:\Windows\Fonts\msyhbd.ttc"
 
-# ===== 简约暖白配色 =====
-C_BG = (246, 244, 239)          # 暖纸色背景
-C_PANEL = (250, 249, 245)
-C_CARD = (255, 255, 253)        # 卡片白
-C_TEXT = (34, 36, 42)           # 墨色正文
-C_SUB = (124, 121, 114)         # 暖灰次要文字
-C_LINE = (226, 222, 214)        # 发丝分割线
-C_ACCENT = (45, 92, 88)         # 墨绿主强调色
-C_ACCENT_SOFT = (229, 239, 235)
-C_ACCENT_LINE = (140, 176, 168)
-C_SHADOW = (232, 228, 220)      # 极浅投影
-C_TERRA = (184, 86, 64)         # 陶土红（警示/危险）
-C_GOLD = (214, 168, 72)
-C_DISABLED = (236, 233, 227)
-C_DISABLED_TXT = (158, 154, 147)
+# ===== v1.3.0 极简暖纸配色：更少的装饰、更清楚的层级 =====
+C_BG = (245, 243, 238)          # 暖纸色背景
+C_PANEL = (249, 248, 244)
+C_CARD = (255, 254, 251)        # 卡片白
+C_TEXT = (28, 36, 35)           # 墨色正文
+C_SUB = (112, 116, 110)         # 暖灰次要文字
+C_LINE = (223, 220, 213)        # 发丝分割线
+C_ACCENT = (35, 84, 78)         # 墨绿主强调色
+C_ACCENT_SOFT = (229, 240, 236)
+C_ACCENT_LINE = (148, 181, 172)
+C_SHADOW = (231, 228, 220)      # 极浅投影
+C_TERRA = (178, 86, 65)         # 陶土红（警示/危险）
+C_GOLD = (202, 158, 72)
+C_DISABLED = (237, 234, 227)
+C_DISABLED_TXT = (158, 154, 146)
+C_INK_SOFT = (67, 78, 76)       # 次级墨色
+C_SAND = (248, 244, 235)        # 米白浅底
 
 # 对弈提示 / 动效配色（与暖白、墨绿、陶土红主色协调）
 C_LAST = (198, 148, 50)         # 最后一步：暖金
@@ -150,24 +152,23 @@ class App:
             if path is None:
                 return pygame.font.Font(None, size + 4)
             return pygame.font.Font(bpath if bold else path, size)
-        self.f_title = f(46, True)
-        self.f_h1 = f(30, True)
-        self.f_h2 = f(24, True)
-        self.f_body = f(20)
-        self.f_small = f(17)
-        self.f_tiny = f(14)
+        self.f_title = f(44, True)
+        self.f_h1 = f(28, True)
+        self.f_h2 = f(22, True)
+        self.f_body = f(19)
+        self.f_small = f(16)
+        self.f_tiny = f(13)
         self.f_piece = f(26, True)
         self.f_glyph = f(20, True)
-        self.f_big = f(36, True)
+        self.f_big = f(32, True)
         self.f_label = f(15, True)
 
-    def card(self, rect, fill=None, border=None, radius=18, shadow=True, width=1):
-        """简约卡片：极浅投影 + 细描边"""
+    def card(self, rect, fill=None, border=None, radius=16, shadow=True, width=1):
+        """极简卡片：至多一层极浅投影 + 细描边，避免页面显得厚重。"""
         s = self.screen
         r = pygame.Rect(rect)
         if shadow:
-            pygame.draw.rect(s, C_SHADOW, (r.x + 1, r.y + 4, r.w - 2, r.h), border_radius=radius)
-            pygame.draw.rect(s, (239, 236, 229), (r.x, r.y + 2, r.w, r.h), border_radius=radius)
+            pygame.draw.rect(s, C_SHADOW, (r.x + 1, r.y + 3, r.w - 2, r.h - 1), border_radius=radius)
         pygame.draw.rect(s, fill or C_CARD, r, border_radius=radius)
         if border is not None and width > 0:
             pygame.draw.rect(s, border, r, width=width, border_radius=radius)
@@ -232,47 +233,52 @@ class App:
     def wrapped_height(self, s, font, width, line_h):
         return self.wrapped_line_count(s, font, width) * line_h
 
-    def add_button(self, key, rect, label, enabled=True, color=(66, 110, 180),
-                   text_color=(255, 255, 255), font=None):
-        """简约扁平按钮：悬停略微提亮，禁用为暖灰"""
+    def _soft_palette(self, tone):
+        """浅底按钮的配色：accent 主操作 / terra 警示 / neutral 次要。"""
+        if tone == "terra":
+            return (251, 241, 237), (245, 227, 220), (223, 179, 166), C_TERRA, (154, 73, 55), (132, 58, 43)
+        if tone == "neutral":
+            return C_CARD, C_SAND, C_LINE, (190, 186, 177), C_SUB, C_TEXT
+        return C_ACCENT_SOFT, (217, 232, 226), C_ACCENT_LINE, C_ACCENT, C_ACCENT, C_ACCENT
+
+    def add_button(self, key, rect, label, enabled=True, color=None,
+                   text_color=(255, 254, 251), font=None):
+        """主按钮：低饱和实心圆角，悬停只轻微提亮。"""
         rect = pygame.Rect(rect)
         self.buttons.append((rect, key, enabled))
         font = font or self.f_body
+        color = color or C_ACCENT
         if enabled:
             hover = rect.collidepoint(self.mouse_pos)
-            col = tuple(min(255, c + 16) for c in color) if hover else color
-            pygame.draw.rect(self.screen, col, rect, border_radius=11)
+            col = tuple(min(255, c + 10) for c in color) if hover else color
+            pygame.draw.rect(self.screen, col, rect, border_radius=12)
             txt_col = text_color
         else:
-            col = C_DISABLED
-            pygame.draw.rect(self.screen, col, rect, border_radius=11)
+            pygame.draw.rect(self.screen, C_DISABLED, rect, border_radius=12)
             txt_col = C_DISABLED_TXT
         img = font.render(label, True, txt_col)
-        r = img.get_rect(center=rect.center)
-        self.screen.blit(img, r)
+        self.screen.blit(img, img.get_rect(center=rect.center))
 
-    def draw_soft_button(self, rect, label, font=None, enabled=True):
+    def draw_soft_button(self, rect, label, font=None, enabled=True, tone="accent"):
         rect = pygame.Rect(rect)
         font = font or self.f_small
         if not enabled:
-            pygame.draw.rect(self.screen, C_DISABLED, rect, border_radius=10)
+            pygame.draw.rect(self.screen, C_DISABLED, rect, border_radius=11)
             txt_col = C_DISABLED_TXT
         else:
+            bg, hover_bg, edge, hover_edge, txt_col, hover_txt = self._soft_palette(tone)
             hover = rect.collidepoint(self.mouse_pos)
-            bg = (219, 233, 227) if hover else C_ACCENT_SOFT
-            edge = C_ACCENT if hover else C_ACCENT_LINE
-            pygame.draw.rect(self.screen, bg, rect, border_radius=10)
-            pygame.draw.rect(self.screen, edge, rect, width=1, border_radius=10)
-            txt_col = C_ACCENT
+            pygame.draw.rect(self.screen, hover_bg if hover else bg, rect, border_radius=11)
+            pygame.draw.rect(self.screen, hover_edge if hover else edge, rect, width=1, border_radius=11)
+            txt_col = hover_txt if hover else txt_col
         img = font.render(label, True, txt_col)
-        r = img.get_rect(center=rect.center)
-        self.screen.blit(img, r)
+        self.screen.blit(img, img.get_rect(center=rect.center))
 
-    def add_soft_button(self, key, rect, label, enabled=True, font=None):
-        """浅底细描边按钮：与暖白/墨绿页面协调，适合次级入口。"""
+    def add_soft_button(self, key, rect, label, enabled=True, font=None, tone="accent"):
+        """浅底细描边按钮：与暖纸 / 墨绿页面协调，适合次级入口。"""
         rect = pygame.Rect(rect)
         self.buttons.append((rect, key, enabled))
-        self.draw_soft_button(rect, label, font=font, enabled=enabled)
+        self.draw_soft_button(rect, label, font=font, enabled=enabled, tone=tone)
 
     def add_soft_option(self, key, rect, label, font=None):
         """教学判断选项：浅底细描边，可自动折成两行并上下居中。"""
@@ -280,10 +286,9 @@ class App:
         self.buttons.append((rect, key, True))
         font = font or self.f_small
         hover = rect.collidepoint(self.mouse_pos)
-        bg = (219, 233, 227) if hover else C_ACCENT_SOFT
-        edge = C_ACCENT if hover else C_ACCENT_LINE
-        pygame.draw.rect(self.screen, bg, rect, border_radius=10)
-        pygame.draw.rect(self.screen, edge, rect, width=1, border_radius=10)
+        bg, hover_bg, edge, hover_edge, txt_col, _ = self._soft_palette("accent")
+        pygame.draw.rect(self.screen, hover_bg if hover else bg, rect, border_radius=11)
+        pygame.draw.rect(self.screen, hover_edge if hover else edge, rect, width=1, border_radius=11)
         text_w = rect.w - 28
         lines, cur = [], ""
         for ch in label:
@@ -294,14 +299,73 @@ class App:
                 cur += ch
         if cur:
             lines.append(cur)
-        line_h = 22
+        line_h = 21
         ty = rect.y + (rect.h - len(lines) * line_h) // 2
         for line in lines:
-            img = font.render(line, True, C_ACCENT)
+            img = font.render(line, True, txt_col)
             r = img.get_rect()
             r.midtop = (rect.centerx, ty)
             self.screen.blit(img, r)
             ty += line_h
+
+    def draw_mode_icon(self, cx, cy, key, color=None):
+        """主菜单线条图标：用最少笔画表达入口含义。"""
+        col = color or C_ACCENT
+        w = 2
+        s = self.screen
+        if key == "single":
+            # 一位棋手 + 一颗思考星芒
+            pygame.draw.circle(s, col, (cx - 2, cy - 6), 4, w)
+            pygame.draw.arc(s, col, pygame.Rect(cx - 11, cy + 1, 18, 16), math.pi, 2 * math.pi, w)
+            pygame.draw.line(s, col, (cx + 7, cy - 4), (cx + 7, cy - 11), w)
+            pygame.draw.line(s, col, (cx + 3, cy - 7), (cx + 11, cy - 7), w)
+        elif key == "hotseat":
+            # 两位棋手
+            pygame.draw.circle(s, col, (cx - 6, cy - 5), 4, w)
+            pygame.draw.circle(s, col, (cx + 6, cy - 5), 4, w)
+            pygame.draw.arc(s, col, pygame.Rect(cx - 14, cy + 2, 15, 13), math.pi, 2 * math.pi, w)
+            pygame.draw.arc(s, col, pygame.Rect(cx - 1, cy + 2, 15, 13), math.pi, 2 * math.pi, w)
+        elif key == "host":
+            # 信号塔：底座 + 向外扩散的无线电波
+            pygame.draw.circle(s, col, (cx, cy - 7), 2)
+            pygame.draw.line(s, col, (cx, cy - 4), (cx - 5, cy + 9), w)
+            pygame.draw.line(s, col, (cx, cy - 4), (cx + 5, cy + 9), w)
+            pygame.draw.arc(s, col, pygame.Rect(cx - 10, cy - 13, 20, 20), math.radians(205), math.radians(335), w)
+            pygame.draw.arc(s, col, pygame.Rect(cx - 15, cy - 18, 30, 30), math.radians(215), math.radians(325), w)
+        elif key == "join":
+            # 门框 + 进入箭头
+            pygame.draw.lines(s, col, False, [(cx - 8, cy - 4), (cx - 8, cy - 9), (cx + 2, cy - 9), (cx + 2, cy + 9), (cx - 8, cy + 9), (cx - 8, cy + 4)], w)
+            pygame.draw.line(s, col, (cx - 3, cy), (cx + 11, cy), w)
+            pygame.draw.lines(s, col, False, [(cx + 7, cy - 4), (cx + 11, cy), (cx + 7, cy + 4)], w)
+        elif key == "tutorial":
+            # 摊开的书
+            pygame.draw.line(s, col, (cx, cy - 8), (cx, cy + 7), w)
+            pygame.draw.lines(s, col, False, [(cx, cy - 8), (cx - 10, cy - 10), (cx - 10, cy + 5), (cx, cy + 7)], w)
+            pygame.draw.lines(s, col, False, [(cx, cy - 8), (cx + 10, cy - 10), (cx + 10, cy + 5), (cx, cy + 7)], w)
+            pygame.draw.line(s, col, (cx - 7, cy - 4), (cx - 3, cy - 4), 1)
+            pygame.draw.line(s, col, (cx + 3, cy - 4), (cx + 7, cy - 4), 1)
+
+    def draw_pill(self, rect, label, font=None, bg=None, fg=None, border=None):
+        """通用小胶囊标签。"""
+        rect = pygame.Rect(rect)
+        font = font or self.f_tiny
+        pygame.draw.rect(self.screen, bg or C_ACCENT_SOFT, rect, border_radius=rect.h // 2)
+        if border is not None:
+            pygame.draw.rect(self.screen, border, rect, width=1, border_radius=rect.h // 2)
+        img = font.render(label, True, fg or C_ACCENT)
+        self.screen.blit(img, img.get_rect(center=rect.center))
+
+    def draw_eyebrow(self, text, y, x=None, center=True):
+        """页眉小标题：一条短线 + 低对比大写字母，统一各页面节奏。"""
+        f = self.f_tiny
+        img = f.render(text, True, C_ACCENT)
+        tw = img.get_width()
+        total = tw + 28
+        cx = SW // 2 if center else x
+        start = (cx - total // 2) if center else cx
+        self.screen.blit(img, (start + 28, y))
+        line_y = y + img.get_height() // 2
+        pygame.draw.line(self.screen, C_ACCENT_LINE, (start, line_y), (start + 18, line_y), 2)
 
     # ================= 主循环 =================
     def present(self):
@@ -364,73 +428,81 @@ class App:
     # ================= 菜单 =================
     def menu_items(self):
         return [
-            ("single", "单人模式（人机对战）", "您执白方先手，电脑执黑方；开始前选择 1~5 级难度"),
+            ("single", "单人模式（人机对战）", "执白先手，对战 1~5 级电脑；开局前可选难度"),
             ("hotseat", "双人模式（同一台电脑）", "白方先布阵，黑方后布阵，轮流落子"),
             ("host", "创建联机房间（主机 · 白方）", "同一 WiFi 可直接联机；不同 WiFi 请先安装免费组网工具"),
             ("join", "加入联机房间（客户端 · 黑方）", "输入主机 IP（可带 :50007）；不同 WiFi 请先用免费组网工具"),
-            ("tutorial", "新手教学（交互式）", "3 档教程：概括 / 中等 / 详细 + v1.2.0 新变化专栏"),
+            ("tutorial", "新手教学（交互式）", "三档教程：概括 / 中等 / 详细 + v1.2.0 和 v1.3.0 新变化"),
         ]
 
     def draw_menu(self):
+        """v1.3.0 主菜单：暖纸留白 + 线条图标 + 轻量列表，减少卡片装饰。"""
         self.screen.fill(C_BG)
-        # 顶部极简点缀：一条细短线 + 小标签
-        pygame.draw.rect(self.screen, C_ACCENT, (SW // 2 - 18, 68, 36, 4), border_radius=2)
-        self.text("RIVERBANK  ·  BOARD GAME", self.f_tiny, C_ACCENT, SW // 2, 82, center=True)
-        self.text("河岸风云 · 军旗", self.f_title, C_TEXT, SW // 2, 108, center=True)
-        self.text("10 × 11 交叉点棋盘 ｜ 界河两岸：黑方左岸 · 白方右岸 ｜ 白方先手",
-                  self.f_body, C_SUB, SW // 2, 172, center=True)
+        # 背景只保留两道极淡的“河岸”弧线，柔和页面上缘
+        arc_layer = pygame.Surface((SW, SH), pygame.SRCALPHA)
+        pygame.draw.arc(arc_layer, (*C_ACCENT_LINE, 30), pygame.Rect(-160, -330, 780, 520), 0.24, math.pi - 0.24, 2)
+        pygame.draw.arc(arc_layer, (*C_ACCENT_LINE, 24), pygame.Rect(560, -310, 760, 500), 0.18, math.pi - 0.18, 2)
+        self.screen.blit(arc_layer, (0, 0))
+
+        # 页眉：小标签 + 标题 + 一句定位
+        self.text("RIVERBANK  ·  BOARD GAME", self.f_tiny, C_ACCENT, SW // 2, 30, center=True)
+        self.text("河岸风云 · 军旗", self.f_title, C_TEXT, SW // 2, 56, center=True)
+        self.text("10 × 11 交叉点棋盘   ·   界河两岸：黑方左岸 / 白方右岸   ·   白方先手", self.f_body, C_SUB, SW // 2, 122, center=True)
+
         items = self.menu_items()
         self.menu_buttons = []
-        bw, bh, gap = 600, 72, 10
+        bw, bh, gap = 640, 66, 9
         x0 = (SW - bw) // 2
-        y0 = 214
+        y0 = 178
         for i, (key, title, sub) in enumerate(items):
-            ry = y0 + i * (bh + gap)
-            r = pygame.Rect(x0, ry, bw, bh)
+            r = pygame.Rect(x0, y0 + i * (bh + gap), bw, bh)
             hover = r.collidepoint(self.mouse_pos)
-            self.card(r, fill=(253, 254, 251) if hover else C_CARD,
-                      border=C_ACCENT_LINE if hover else C_LINE, radius=16, shadow=True)
-            # 左侧序号
-            self.text(f"0{i + 1}", self.f_tiny, C_ACCENT_LINE if not hover else C_ACCENT,
-                      x0 + 24, ry + 18)
-            self.text(title, self.f_h2, C_ACCENT if hover else C_TEXT,
-                      x0 + 66, ry + 8)
-            self.text(sub, self.f_small, C_SUB, x0 + 68, ry + 42)
+            # 默认仅白底 + 发丝描边；悬停时出现浅投影和左侧墨绿标记
+            self.card(r, fill=C_CARD, border=C_ACCENT_LINE if hover else C_LINE,
+                      radius=14, shadow=hover, width=1)
             if hover:
-                self.text("→", self.f_h2, C_ACCENT, r.right - 26, ry + 21, right=True)
+                pygame.draw.rect(self.screen, C_ACCENT, (r.x, r.y + 15, 3, bh - 30), border_radius=2)
+            # 线条图标（不使用 01~05 序号，画面更安静）
+            badge = pygame.Rect(r.x + 18, r.centery - 19, 38, 38)
+            pygame.draw.rect(self.screen, C_ACCENT_SOFT, badge, border_radius=11)
+            self.draw_mode_icon(badge.centerx, badge.centery, key, C_ACCENT)
+            self.text(title, self.f_h2, C_ACCENT if hover else C_TEXT, r.x + 72, r.y + 8)
+            self.text(self.fit_text(sub, self.f_small, bw - 132), self.f_small, C_SUB, r.x + 73, r.y + 37)
+            # 右侧箭头：默认淡色，悬停变为墨绿
+            ax, ay = r.right - 25, r.centery
+            pygame.draw.line(self.screen, C_ACCENT if hover else (198, 198, 190), (ax - 5, ay), (ax + 4, ay), 2)
+            pygame.draw.lines(self.screen, C_ACCENT if hover else (198, 198, 190), False,
+                              [(ax, ay - 5), (ax + 5, ay), (ax, ay + 5)], 2)
             self.menu_buttons.append((r, key))
-        qr = pygame.Rect((SW - 220) // 2, y0 + len(items) * (bh + gap) + 8, 220, 48)
+
+        # 退出：低存在感的描边小胶囊
+        qr = pygame.Rect((SW - 148) // 2, y0 + len(items) * (bh + gap) + 5, 148, 38)
         hover = qr.collidepoint(self.mouse_pos)
-        pygame.draw.rect(self.screen, (250, 241, 238) if hover else C_CARD, qr,
-                         border_radius=24)
-        pygame.draw.rect(self.screen, C_TERRA if hover else C_LINE, qr, width=1, border_radius=24)
-        self.text("退出游戏", self.f_body, C_TERRA if hover else C_SUB,
-                  qr.centerx, qr.y + 11, center=True)
+        pygame.draw.rect(self.screen, (250, 241, 238) if hover else C_CARD, qr, border_radius=19)
+        pygame.draw.rect(self.screen, C_TERRA if hover else C_LINE, qr, width=1, border_radius=19)
+        self.text("退出游戏", self.f_small, C_TERRA if hover else C_SUB, qr.centerx, qr.y + 7, center=True)
         self.menu_buttons.append((qr, "quit"))
 
-        # 联机提示 + 免费组网工具入口（浅底细描边，不抢主菜单视觉）
-        notice = pygame.Rect(x0, 688, bw, 64)
+        # 联机提示 + 免费组网工具入口：一条横向说明，不再套多层卡片
+        notice = pygame.Rect(x0, 630, bw, 64)
         self.card(notice, fill=C_PANEL, border=C_LINE, radius=14, shadow=False)
-        pygame.draw.rect(self.screen, C_ACCENT_LINE, (notice.x + 14, notice.y + 13, 3, 38), border_radius=2)
-        self.text("只有同一 WiFi 下的两台电脑才能直接联机", self.f_small, C_TEXT, notice.x + 28, notice.y + 9)
-        self.text("不同 WiFi 请先安装免费组网工具，再按软件内指引组网", self.f_tiny, C_SUB,
-                  notice.x + 28, notice.y + 36)
-        guide_rect = pygame.Rect(notice.right - 190, notice.y + 13, 176, 38)
-        hover = guide_rect.collidepoint(self.mouse_pos)
-        bg = (219, 233, 227) if hover else C_ACCENT_SOFT
-        edge = C_ACCENT if hover else C_ACCENT_LINE
-        pygame.draw.rect(self.screen, bg, guide_rect, border_radius=10)
-        pygame.draw.rect(self.screen, edge, guide_rect, width=1, border_radius=10)
-        img = self.f_small.render("安装免费组网工具", True, C_ACCENT)
-        self.screen.blit(img, img.get_rect(center=guide_rect.center))
+        pygame.draw.rect(self.screen, C_ACCENT_LINE, (notice.x + 16, notice.y + 14, 3, 36), border_radius=2)
+        self.text("只有同一 WiFi 下的两台电脑才能直接联机", self.f_small, C_TEXT, notice.x + 30, notice.y + 10)
+        self.text("不同 WiFi 请先安装免费组网工具，再按软件内指引组网", self.f_tiny, C_SUB, notice.x + 30, notice.y + 36)
+        guide_rect = pygame.Rect(notice.right - 184, notice.y + 13, 170, 38)
+        self.draw_soft_button(guide_rect, "安装免费组网工具", font=self.f_small)
         self.menu_buttons.append((guide_rect, "net_guide"))
 
-        # 规则速览卡片
-        tip_rect = pygame.Rect(x0, 760, bw, 88)
-        self.card(tip_rect, fill=C_PANEL, border=None, radius=14, shadow=False)
-        tip = ("规则速览：高铁可转弯不限格 · 铁路直行不转弯 · 高速≤5格 · 公路1格 ｜ "
-               "兵可吃后和王 ｜ 拔旗/杀王获胜 ｜ 安全区每棋子终身最多停留5回合")
-        self.draw_wrapped(tip, self.f_small, C_SUB, x0 + 22, 769, bw - 44, 23)
+        # 规则速览：去掉底层色块，改用细分割线 + 两行居中速览
+        tip_top = 716
+        pygame.draw.line(self.screen, C_LINE, (x0, tip_top), (SW - x0, tip_top), 1)
+        tip_line1 = "规则速览  ·  高铁可转弯不限格  ·  铁路直行不转弯  ·  高速 ≤5 格  ·  公路 1 格"
+        tip_line2 = "兵可吃后和王  ·  拔旗 / 杀王获胜  ·  安全区每棋子终身最多停留 5 回合"
+        self.text(tip_line1, self.f_tiny, C_SUB, SW // 2, tip_top + 15, center=True)
+        self.text(tip_line2, self.f_tiny, C_SUB, SW // 2, tip_top + 39, center=True)
+
+        # 版本落款
+        self.text("v1.3.0  ·  更简洁的界面，不变的对局", self.f_tiny, (152, 150, 143), SW // 2, 794, center=True)
 
     # ================= 免费组网工具指引 =================
     def open_url(self, url):
@@ -472,138 +544,131 @@ class App:
         s = self.screen
         s.fill(C_BG)
         self.menu_buttons = []
-        pygame.draw.rect(s, C_ACCENT, (SW // 2 - 18, 24, 36, 4), border_radius=2)
-        self.text("ONLINE PLAY  ·  FREE LAN GUIDE", self.f_tiny, C_ACCENT, SW // 2, 36, center=True)
-        self.text("不同 WiFi 联机 · 免费组网指引", self.f_h1, C_TEXT, SW // 2, 58, center=True)
-        self.text("只有同一 WiFi 下的两台电脑才能直接联机；不同 WiFi 请按下面步骤先安装免费组网工具",
-                  self.f_small, C_SUB, SW // 2, 102, center=True)
-        pygame.draw.line(s, C_LINE, (68, 136), (SW - 68, 136), 1)
+        self.draw_eyebrow("ONLINE PLAY  ·  FREE LAN GUIDE", 24)
+        self.text("不同 WiFi 联机 · 免费组网指引", self.f_h1, C_TEXT, SW // 2, 52, center=True)
+        self.text("同一 WiFi 可直接联机；不同 WiFi 请按下面四步安装免费组网工具",
+                  self.f_small, C_SUB, SW // 2, 94, center=True)
+        pygame.draw.line(s, C_LINE, (68, 128), (SW - 68, 128), 1)
 
         # 左侧：四步说明
-        lx, lw, top = 68, 632, 150
+        lx, lw, top = 68, 632, 144
         for i, (num, title, body) in enumerate(NET_GUIDE_STEPS):
-            y = top + i * 104
-            r = pygame.Rect(lx, y, lw, 96)
-            self.card(r, fill=C_CARD, border=C_LINE, radius=16, shadow=True)
-            cx, cy = lx + 38, y + 48
-            pygame.draw.circle(s, C_ACCENT_SOFT, (cx, cy), 18)
-            pygame.draw.circle(s, C_ACCENT_LINE, (cx, cy), 18, 1)
+            y = top + i * 102
+            r = pygame.Rect(lx, y, lw, 92)
+            self.card(r, fill=C_CARD, border=C_LINE, radius=14, shadow=False)
+            cx, cy = lx + 36, y + 46
+            pygame.draw.rect(s, C_ACCENT_SOFT, (cx - 17, cy - 17, 34, 34), border_radius=10)
             nimg = self.f_body.render(num, True, C_ACCENT)
             s.blit(nimg, nimg.get_rect(center=(cx, cy)))
-            self.text(title, self.f_h2, C_TEXT, lx + 72, y + 10)
-            self.draw_wrapped(body, self.f_small, C_SUB, lx + 74, y + 46, lw - 100, 21)
+            self.text(title, self.f_h2, C_TEXT, lx + 68, y + 9)
+            self.draw_wrapped(body, self.f_small, C_SUB, lx + 70, y + 42, lw - 94, 21)
 
         # 左下：防火墙放行命令
-        fy = top + 4 * 104
-        fw = pygame.Rect(lx, fy, lw, 168)
-        self.card(fw, fill=C_PANEL, border=C_LINE, radius=16, shadow=False)
-        self.text("连不上？在主机放行防火墙端口 50007", self.f_label, C_TEXT, lx + 22, fy + 13)
-        cp = pygame.Rect(lx + lw - 22 - 118, fy + 10, 118, 30)
+        fy = top + 4 * 102
+        fw = pygame.Rect(lx, fy, lw, 158)
+        self.card(fw, fill=C_PANEL, border=C_LINE, radius=14, shadow=False)
+        self.text("连不上？在主机放行防火墙端口 50007", self.f_label, C_TEXT, lx + 20, fy + 12)
+        cp = pygame.Rect(lx + lw - 20 - 112, fy + 8, 112, 30)
         self.draw_soft_button(cp, "复制放行命令", font=self.f_tiny)
         self.menu_buttons.append((cp, "netguide_copy_fw"))
         self.text("以管理员身份打开 PowerShell，粘贴并回车运行一次：",
-                  self.f_tiny, C_SUB, lx + 22, fy + 40)
-        cmd_box = pygame.Rect(lx + 22, fy + 62, lw - 44, 48)
-        pygame.draw.rect(s, (244, 242, 237), cmd_box, border_radius=10)
+                  self.f_tiny, C_SUB, lx + 20, fy + 38)
+        cmd_box = pygame.Rect(lx + 20, fy + 58, lw - 40, 46)
+        pygame.draw.rect(s, C_CARD, cmd_box, border_radius=10)
         pygame.draw.rect(s, C_LINE, cmd_box, width=1, border_radius=10)
         self.text('New-NetFirewallRule -DisplayName "RiverChess 50007"', self.f_tiny, C_TEXT, cmd_box.x + 14, cmd_box.y + 5)
         self.text("-Direction Inbound -Protocol TCP -LocalPort 50007 -Action Allow", self.f_tiny,
-                  C_TEXT, cmd_box.x + 14, cmd_box.y + 24)
+                  C_TEXT, cmd_box.x + 14, cmd_box.y + 23)
         note = self.guide_note or "运行后重新创建联机房间，再让客户端输入主机的虚拟 IP。"
-        self.text(self.fit_text(note, self.f_tiny, lw - 44), self.f_tiny,
-                  C_ACCENT if self.guide_note else C_SUB, lx + 22, fy + 122)
+        self.text(self.fit_text(note, self.f_tiny, lw - 40), self.f_tiny,
+                  C_ACCENT if self.guide_note else C_SUB, lx + 20, fy + 118)
 
         # 右侧：官方入口与检查清单
-        rx, rw, ry, rh = 722, 390, 150, 588
+        rx, rw, ry, rh = 722, 390, 144, 578
         rc = pygame.Rect(rx, ry, rw, rh)
         self.card(rc, fill=C_CARD, border=C_LINE, radius=18, shadow=True)
         bx, bwid = rx + 28, rw - 56
-        self.text("官方入口", self.f_h2, C_TEXT, bx, ry + 20)
+        self.text("官方入口", self.f_h2, C_TEXT, bx, ry + 18)
         self.draw_wrapped("第三方软件由官方提供，本游戏不捆绑、不代装。请自行下载、同意协议并登录。",
-                          self.f_small, C_SUB, bx, ry + 60, bwid, 22)
+                          self.f_small, C_SUB, bx, ry + 52, bwid, 21)
 
-        pr = pygame.Rect(bx, ry + 122, bwid, 48)
-        hover = pr.collidepoint(self.mouse_pos)
-        col = tuple(min(255, c + 16) for c in C_ACCENT) if hover else C_ACCENT
-        pygame.draw.rect(s, col, pr, border_radius=11)
-        img = self.f_body.render("打开官方下载页", True, (255, 255, 255))
-        s.blit(img, img.get_rect(center=pr.center))
+        pr = pygame.Rect(bx, ry + 112, bwid, 46)
+        self.add_button("netguide_download", pr, "打开官方下载页", enabled=True,
+                        color=C_ACCENT, font=self.f_body)
+        self.buttons.pop()
         self.menu_buttons.append((pr, "netguide_download"))
 
-        sr = pygame.Rect(bx, ry + 184, bwid, 46)
+        sr = pygame.Rect(bx, ry + 170, bwid, 44)
         self.draw_soft_button(sr, "打开官网说明", font=self.f_body)
         self.menu_buttons.append((sr, "netguide_tutorial"))
 
-        chk = pygame.Rect(bx, ry + 250, bwid, 172)
+        chk = pygame.Rect(bx, ry + 232, bwid, 166)
         self.card(chk, fill=C_PANEL, border=C_LINE, radius=12, shadow=False)
         self.text("小白检查清单", self.f_label, C_ACCENT, chk.x + 16, chk.y + 12)
         checks = [
-            "• 两台电脑都安装并登录同一个贝锐账号",
-            "• 两台电脑都加入了同一网络，各有虚拟 IP",
-            "• 客户端填主机虚拟 IP，不是 192.168.x.x",
-            "• 主机先创建房间，客户端再加入",
+            "· 两台电脑都安装并登录同一个贝锐账号",
+            "· 两台电脑都加入了同一网络，各有虚拟 IP",
+            "· 客户端填主机虚拟 IP，不是 192.168.x.x",
+            "· 主机先创建房间，客户端再加入",
         ]
         cy2 = chk.y + 42
         for line in checks:
             self.text(self.fit_text(line, self.f_tiny, bwid - 36), self.f_tiny, C_TEXT, chk.x + 16, cy2)
-            cy2 += 29
+            cy2 += 28
 
-        self.draw_wrapped("浏览器会自动打开官方下载页；若未弹出，请点上方按钮。",
-                          self.f_tiny, C_SUB, bx, ry + 432, bwid, 20)
+        self.draw_wrapped("浏览器会自动打开下载页；若未弹出，请点击上方按钮。",
+                          self.f_tiny, C_SUB, bx, ry + 412, bwid, 20)
 
-        br = pygame.Rect(bx, ry + rh - 60, bwid, 44)
-        self.add_button("netguide_back", br,
-                        "返回联机房间" if self.guide_return == "game" else "返回主菜单",
-                        enabled=True, color=(158, 152, 142))
-        # add_button 写入 self.buttons，指引页统一走 menu_buttons 处理
-        self.buttons.pop()
+        br = pygame.Rect(bx, ry + rh - 58, bwid, 42)
+        self.draw_soft_button(br, "返回联机房间" if self.guide_return == "game" else "返回主菜单",
+                              font=self.f_body, tone="neutral")
         self.menu_buttons.append((br, "netguide_back"))
 
         self.text("本游戏不内置任何第三方安装包；组网软件由其官方提供，相关协议与费用以官方说明为准。",
-                  self.f_tiny, C_SUB, SW // 2, 766, center=True)
+                  self.f_tiny, C_SUB, SW // 2, 754, center=True)
 
     def draw_difficulty(self):
-        """人机对战难度选择界面（1~5 级）"""
+        """人机对战难度选择界面（1~5 级），延续主菜单的线条与留白。"""
         self.screen.fill(C_BG)
-        pygame.draw.rect(self.screen, C_ACCENT, (SW // 2 - 18, 34, 36, 4), border_radius=2)
+        self.draw_eyebrow("AI OPPONENT  ·  LEVEL 1–5", 30)
         self.text("选择人机难度", self.f_title, C_TEXT, SW // 2, 52, center=True)
-        self.text("您执白方先手，电脑执黑方 ｜ 难度越高，电脑算得越深、失误越少",
-                  self.f_body, C_SUB, SW // 2, 116, center=True)
+        self.text("您执白方先手，电脑执黑方  ·  难度越高，算得越深、失误越少",
+                  self.f_body, C_SUB, SW // 2, 114, center=True)
         self.menu_buttons = []
-        bw, bh, gap = 760, 82, 12
+        bw, bh, gap = 740, 76, 10
         x0 = (SW - bw) // 2
-        y0 = 162
+        y0 = 154
         tier_colors = {
-            1: (124, 154, 126), 2: (96, 140, 148), 3: (58, 100, 104),
-            4: (178, 130, 76), 5: (178, 82, 66),
+            1: (104, 142, 116), 2: (82, 132, 140), 3: (35, 84, 78),
+            4: (166, 124, 74), 5: (172, 82, 66),
         }
         for lv in range(1, 6):
             r = pygame.Rect(x0, y0 + (lv - 1) * (bh + gap), bw, bh)
             hover = r.collidepoint(self.mouse_pos)
             edge = tier_colors[lv]
-            self.card(r, fill=(253, 254, 251) if hover else C_CARD,
-                      border=edge if hover else C_LINE, radius=16, shadow=True, width=2 if hover else 1)
-            # 左侧难度等级圆徽
-            rad = 24
-            bcx, bcy = r.x + 46, r.centery
-            pygame.draw.circle(self.screen, edge, (bcx, bcy), rad)
-            num = self.f_h2.render(str(lv), True, (255, 255, 253))
-            self.screen.blit(num, num.get_rect(center=(bcx, bcy)))
-            self.text(ai_mod.LEVEL_NAMES[lv], self.f_h2, C_TEXT, r.x + 90, r.y + 11)
-            self.text(ai_mod.LEVEL_DESC[lv], self.f_small, C_SUB, r.x + 92, r.y + 44)
+            self.card(r, fill=C_CARD, border=edge if hover else C_LINE,
+                      radius=14, shadow=hover, width=1)
+            if hover:
+                pygame.draw.rect(self.screen, edge, (r.x, r.y + 18, 3, bh - 36), border_radius=2)
+            # 左侧等级：柔和色块 + 数字，不再使用高饱和大圆
+            badge = pygame.Rect(r.x + 20, r.centery - 18, 36, 36)
+            tint = tuple(int(255 * 0.84 + c * 0.16) for c in edge)
+            pygame.draw.rect(self.screen, tint, badge, border_radius=10)
+            num = self.f_h2.render(str(lv), True, edge)
+            self.screen.blit(num, num.get_rect(center=badge.center))
+            self.text(ai_mod.LEVEL_NAMES[lv], self.f_h2, edge if hover else C_TEXT, r.x + 72, r.y + 10)
+            self.text(ai_mod.LEVEL_DESC[lv], self.f_small, C_SUB, r.x + 73, r.y + 42)
             if lv == self.ai_level:
-                pill = pygame.Rect(r.right - 104, r.centery - 14, 82, 28)
-                pygame.draw.rect(self.screen, C_ACCENT_SOFT, pill, border_radius=14)
-                self.text("上次选择", self.f_tiny, C_ACCENT, pill.centerx, pill.y + 6, center=True)
+                pill = pygame.Rect(r.right - 106, r.centery - 13, 82, 26)
+                self.draw_pill(pill, "上次选择", self.f_tiny, C_ACCENT_SOFT, C_ACCENT)
             else:
-                self.text("›", self.f_h1, C_LINE if not hover else edge, r.right - 22, r.y + 22, right=True)
+                ax, ay = r.right - 24, r.centery
+                col = edge if hover else (198, 198, 190)
+                pygame.draw.line(self.screen, col, (ax - 4, ay), (ax + 4, ay), 2)
+                pygame.draw.lines(self.screen, col, False, [(ax, ay - 4), (ax + 4, ay), (ax, ay + 4)], 2)
             self.menu_buttons.append((r, f"level_{lv}"))
-        br = pygame.Rect((SW - 240) // 2, y0 + 5 * (bh + gap) + 14, 240, 48)
-        hover = br.collidepoint(self.mouse_pos)
-        pygame.draw.rect(self.screen, C_CARD if not hover else (250, 241, 238), br, border_radius=24)
-        pygame.draw.rect(self.screen, C_LINE, br, width=1, border_radius=24)
-        self.text("返回主菜单", self.f_body, C_SUB if not hover else C_TERRA,
-                  br.centerx, br.y + 11, center=True)
+        br = pygame.Rect((SW - 168) // 2, y0 + 5 * (bh + gap) + 14, 168, 42)
+        self.draw_soft_button(br, "返回主菜单", font=self.f_small, tone="neutral")
         self.menu_buttons.append((br, "back_menu"))
 
     # ================= 新手交互教学 =================
@@ -816,55 +881,53 @@ class App:
         return True
 
     def draw_tutorial_select(self):
-        """新手教学选择：概括性 / 中等 / 详细 + v1.2.0 新变化栏目。"""
+        """新手教学选择：概括性 / 中等 / 详细 + v1.2.0 和 v1.3.0 新变化专栏。"""
         self.screen.fill(C_BG)
         self.menu_buttons = []
-        pygame.draw.rect(self.screen, C_ACCENT, (SW // 2 - 18, 34, 36, 4), border_radius=2)
-        self.text("新手教学 · 选择教程", self.f_title, C_TEXT, SW // 2, 52, center=True)
-        self.text("三档从零讲起：概括 / 中等 / 详细；另有「v1.2.0 新变化」专栏集中讲解本次更新",
-                  self.f_body, C_SUB, SW // 2, 112, center=True)
-        bw, bh, gap = 780, 122, 12
+        self.draw_eyebrow("INTERACTIVE TUTORIAL  ·  LEARN BY DOING", 26)
+        self.text("新手教学 · 选择教程", self.f_title, C_TEXT, SW // 2, 48, center=True)
+        self.text("三档从零讲起：概括 / 中等 / 详细  ·  另设「v1.2.0 和 v1.3.0 的新变化」专栏",
+                  self.f_body, C_SUB, SW // 2, 104, center=True)
+        bw, bh, gap = 780, 114, 10
         x0 = (SW - bw) // 2
-        y0 = 148
+        y0 = 142
         edge_colors = {
-            "summary": (124, 154, 126),
-            "medium": (58, 100, 104),
-            "detail": (178, 130, 76),
-            "whatsnew": (176, 92, 72),
+            "summary": (106, 144, 118),
+            "medium": (66, 118, 124),
+            "detail": (166, 124, 74),
+            "whatsnew": (174, 90, 68),
         }
         for i, key in enumerate(tutorial_mod.LEVEL_ORDER):
             info = tutorial_mod.LEVELS[key]
             r = pygame.Rect(x0, y0 + i * (bh + gap), bw, bh)
             hover = r.collidepoint(self.mouse_pos)
             edge = edge_colors.get(key, C_ACCENT)
-            self.card(r, fill=(253, 254, 251) if hover else C_CARD,
-                      border=edge if hover else C_LINE, radius=18, shadow=True,
-                      width=2 if hover else 1)
-            # 左侧档位徽章
-            bcx, bcy = r.x + 50, r.centery
-            pygame.draw.circle(self.screen, edge, (bcx, bcy), 26)
-            badge = "新" if key == "whatsnew" else str(i + 1)
-            num = self.f_h2.render(badge, True, (255, 255, 253))
+            self.card(r, fill=C_CARD, border=edge if hover else C_LINE,
+                      radius=15, shadow=hover, width=1)
+            if hover:
+                pygame.draw.rect(self.screen, edge, (r.x, r.y + 26, 3, bh - 52), border_radius=2)
+            # 左侧小徽章：柔色圆角方块 + 档位编号 / “新”
+            bcx, bcy = r.x + 46, r.centery
+            tint = tuple(int(255 * 0.84 + c * 0.16) for c in edge)
+            badge = pygame.Rect(bcx - 19, bcy - 19, 38, 38)
+            pygame.draw.rect(self.screen, tint, badge, border_radius=10)
+            label = "新" if key == "whatsnew" else str(i + 1)
+            num = self.f_h2.render(label, True, edge)
             self.screen.blit(num, num.get_rect(center=(bcx, bcy)))
-            self.text(info["name"], self.f_h2, C_TEXT, r.x + 96, r.y + 12)
-            # 页数徽标
-            pill = pygame.Rect(r.right - 140, r.y + 14, 96, 26)
-            pygame.draw.rect(self.screen, C_ACCENT_SOFT, pill, border_radius=13)
-            self.text(f"共 {info['pages']} 页", self.f_tiny, C_ACCENT,
-                      pill.centerx, pill.y + 5, center=True)
+            self.text(info["name"], self.f_h2, C_TEXT, r.x + 88, r.y + 11)
+            # 页数胶囊
+            pill = pygame.Rect(r.right - 140, r.y + 14, 92, 25)
+            self.draw_pill(pill, f"共 {info['pages']} 页", self.f_tiny, C_ACCENT_SOFT, C_ACCENT)
             self.draw_wrapped(info["desc"], self.f_small, C_SUB,
-                              r.x + 98, r.y + 54, bw - 156, 23)
-            self.text("›", self.f_h1, edge if hover else C_LINE,
-                      r.right - 26, r.y + 44, right=True)
+                              r.x + 90, r.y + 50, bw - 150, 23)
+            ax, ay = r.right - 24, r.centery + 2
+            col = edge if hover else (198, 198, 190)
+            pygame.draw.line(self.screen, col, (ax - 4, ay), (ax + 4, ay), 2)
+            pygame.draw.lines(self.screen, col, False, [(ax, ay - 4), (ax + 4, ay), (ax, ay + 4)], 2)
             self.menu_buttons.append((r, f"tut_level_{key}"))
-        br = pygame.Rect((SW - 240) // 2,
-                         y0 + len(tutorial_mod.LEVEL_ORDER) * (bh + gap) + 12, 240, 48)
-        hover = br.collidepoint(self.mouse_pos)
-        pygame.draw.rect(self.screen, C_CARD if not hover else (250, 241, 238), br,
-                         border_radius=24)
-        pygame.draw.rect(self.screen, C_LINE, br, width=1, border_radius=24)
-        self.text("返回主菜单", self.f_body, C_SUB if not hover else C_TERRA,
-                  br.centerx, br.y + 11, center=True)
+        bottom = y0 + len(tutorial_mod.LEVEL_ORDER) * (bh + gap)
+        br = pygame.Rect((SW - 168) // 2, bottom + 14, 168, 42)
+        self.draw_soft_button(br, "返回主菜单", font=self.f_small, tone="neutral")
         self.menu_buttons.append((br, "back_menu"))
 
     def draw_tutorial(self):
@@ -882,13 +945,13 @@ class App:
         prev_enabled = self.tut_finished or self.tut_index > 0
         next_enabled = not self.tut_finished
         self.add_soft_button("tut_restart", (x, nav_y, 84, 40), restart_label,
-                             enabled=True, font=self.f_small)
+                             enabled=True, font=self.f_small, tone="neutral")
         self.add_soft_button("tut_prev", (x + 90, nav_y, 104, 40), "上一步",
-                             enabled=prev_enabled, font=self.f_small)
+                             enabled=prev_enabled, font=self.f_small, tone="neutral")
         self.add_button("tut_next", (x + 200, nav_y, 140, 40), "下一步",
                         enabled=next_enabled, color=C_ACCENT, font=self.f_small)
         self.add_soft_button("tut_back", (x + 346, nav_y, 90, 40), "主菜单",
-                             enabled=True, font=self.f_small)
+                             enabled=True, font=self.f_small, tone="neutral")
         self._tut_layout_bottom = nav_y + 40
 
     def draw_tutorial_sidebar(self):
@@ -898,24 +961,28 @@ class App:
         self.card(panel, fill=C_CARD, border=C_LINE, radius=22, shadow=True)
         x, w = SX, 436
         y = 22
-        pygame.draw.rect(s, C_ACCENT, (x, y + 4, 4, 22), border_radius=2)
-        self.text("新手教学 · 交互式", self.f_h2, C_TEXT, x + 14, y)
+        pygame.draw.rect(s, C_ACCENT, (x, y + 5, 3, 18), border_radius=2)
+        self.text("新手教学 · 交互式", self.f_h2, C_TEXT, x + 12, y)
         info = tutorial_mod.LEVELS.get(self.tut_level, tutorial_mod.LEVELS[tutorial_mod.DEFAULT_LEVEL])
         total = max(1, self.tutorial_total())
         if self.tut_finished:
-            self.text("已完成", self.f_small, C_ACCENT, x + w, y + 7, right=True)
+            status_text = "已完成"
+            status_w = 68
         else:
-            self.text(f"{info['short']} · {self.tut_index + 1}/{total} 步",
-                      self.f_small, C_SUB, x + w, y + 7, right=True)
+            status_text = f"{info['short']} · {self.tut_index + 1}/{total} 步"
+            status_w = max(92, self.f_tiny.size(status_text)[0] + 26)
+        self.draw_pill(pygame.Rect(x + w - status_w, y + 1, status_w, 26), status_text,
+                       self.f_tiny, C_ACCENT_SOFT if self.tut_finished else C_PANEL,
+                       C_ACCENT if self.tut_finished else C_SUB, C_LINE)
         # 进度条
         py = y + 42
-        pygame.draw.rect(s, C_DISABLED, (x, py, w, 6), border_radius=3)
+        pygame.draw.rect(s, C_DISABLED, (x, py, w, 5), border_radius=3)
         if self.tut_finished:
             frac = 1.0
         else:
             frac = (self.tut_index + (1.0 if self.tut_done else 0.35)) / total
         if frac > 0:
-            pygame.draw.rect(s, C_ACCENT, (x, py, max(6, int(w * frac)), 6), border_radius=3)
+            pygame.draw.rect(s, C_ACCENT, (x, py, max(5, int(w * frac)), 5), border_radius=3)
         y = 78
         pygame.draw.line(s, C_LINE, (x, y), (x + w, y), 1)
         y = 90
@@ -1055,13 +1122,13 @@ class App:
             "公路 / 高速 / 铁路 / 高铁走法",
             "阻挡、不能吃的敌子与吃子等级",
             "兵吃后 / 王无战力 / 杀王获胜",
-            "地雷碰即同归于尽；炸弹撞子才炸",
-            "安全区：空时可进、有子闭锁，每棋子终身最多停留 5 回合",
+            "地雷同归于尽；炸弹撞子才炸",
+            "安全区：空时可进、有子闭锁，终身最多 5 回合",
             "炮台：登/开/下各一回合，敌我不分",
             "机场：任意空机场起降，王不能乘机",
             "回合待命；重开 / 求和 / 认输均需对方同意",
-            "拔旗或杀王获胜",
-            "联机：同 WiFi 直连，异 WiFi 用组网工具",
+            "拔旗或杀王获胜；联机：同 WiFi 直连或组网",
+            "v1.3.0：界面更美观、简洁、简约，规则不变",
         ]
         box_h = 16 + len(learned) * 28 + 8
         box = pygame.Rect(x, y, w, box_h)
@@ -2019,12 +2086,16 @@ class App:
                 tip = "教学完成：右侧可再学一遍、回上一步或返回主菜单；也可按 Esc 重新选择教程。"
             else:
                 tut_step = self.tutorial_step()
-                tip = "教学操作：" + tutorial_mod.goal_text(tut_step, self.tut_stage) + " ｜ 右键取消选中"
+                goal = tutorial_mod.goal_text(tut_step, self.tut_stage)
+                if goal:
+                    tip = "教学操作：" + goal + "\n右键取消选中；金色光圈会指出当前应点的位置。"
+                else:
+                    tip = "教学提示：读完右侧「规则精讲」后，在右侧选择正确答案。\n右键取消选中；选错会给出原因，可重新选择。"
         elif st.phase in ("setup_white", "setup_black"):
-            tip = "布阵：先选兵种，再点己方半区空格摆放；点已摆放的己方棋子可收回。不能放大本营 / 营 / 机场。"
+            tip = "布阵：先选兵种，再点己方半区空格摆放；点已摆放的己方棋子可收回。\n不能放在大本营 / 营 / 机场（这些是安全区与机场设施）。"
         else:
-            tip = "左键选子 → 点圈落子（绿=移动 红=吃子 橙=同归于尽 紫=拔旗 蓝=上下炮台）；金圈=上一步；右键取消。"
-        self.draw_wrapped(tip, self.f_small, C_SUB, 44, 752, 616, 24)
+            tip = "左键选子 → 点圈落子（绿=移动 · 红=吃子 · 橙=同归于尽 · 紫=拔旗 · 蓝=上下炮台）\n金圈=上一步 · 右键取消选中"
+        self.draw_wrapped(tip, self.f_small, C_SUB, 44, 748, 616, 23)
 
         # 结束横幅
         if st.phase == "over":
@@ -2458,8 +2529,8 @@ class App:
         y = 22
         mode_cn = {"single": f"单人模式 · 人机对战（难度 {self.ai_level} 级）", "hotseat": "双人模式 · 同机对战",
                    "host": "联机模式 · 主机（白方）", "client": "联机模式 · 客户端（黑方）"}.get(self.mode, "")
-        pygame.draw.rect(s, C_ACCENT, (x, y + 4, 4, 22), border_radius=2)
-        self.text(mode_cn, self.f_h2, C_TEXT, x + 14, y)
+        pygame.draw.rect(s, C_ACCENT, (x, y + 5, 3, 18), border_radius=2)
+        self.text(mode_cn, self.f_h2, C_TEXT, x + 12, y)
         y += 36
         if self.net_status:
             self.text(self.fit_text(self.net_status, self.f_small, 438), self.f_small, C_TERRA, x, y)
@@ -2504,7 +2575,7 @@ class App:
             r = pygame.Rect(x + col * (bw + 8), y + row * (bh + 6), bw, bh)
             sel = (k == self.setup_kind)
             enabled = ctrl and rem.get(k, 0) > 0
-            bg = C_ACCENT_SOFT if sel else (C_PANEL if enabled else (244, 242, 237))
+            bg = C_ACCENT_SOFT if sel else (C_CARD if enabled else (243, 241, 236))
             pygame.draw.rect(self.screen, bg, r, border_radius=10)
             pygame.draw.rect(self.screen, C_ACCENT if sel else C_LINE, r,
                              width=2 if sel else 1, border_radius=10)
@@ -2517,18 +2588,19 @@ class App:
         y += 5 * (bh + 6) + 10
         # 按钮
         can_done = ctrl and st.placed_count(side) == 25
-        self.add_button("setup_done", (x, y, 210, 46), "完成布阵" if ctrl else "等待中…",
+        self.add_button("setup_done", (x, y, 210, 44), "完成布阵" if ctrl else "等待中…",
                         enabled=can_done, color=C_ACCENT)
-        self.add_button("random_setup", (x + 226, y, 210, 46), "随机布阵", enabled=ctrl,
-                        color=(120, 138, 132))
-        y += 58
+        self.add_soft_button("random_setup", (x + 226, y, 210, 44), "随机布阵", enabled=ctrl, font=self.f_body)
+        y += 56
         if self.mode in ("host", "client"):
-            self.add_button("back", (x, y, 210, 40), "返回主菜单", enabled=True, color=(158, 152, 142))
-            self.add_soft_button("net_guide", (x + 226, y, 210, 40), "安装免费组网工具",
+            self.add_soft_button("back", (x, y, 210, 38), "返回主菜单",
+                                 enabled=True, font=self.f_small, tone="neutral")
+            self.add_soft_button("net_guide", (x + 226, y, 210, 38), "安装免费组网工具",
                                  enabled=True, font=self.f_small)
         else:
-            self.add_button("back", (x, y, 436, 40), "返回主菜单", enabled=True, color=(158, 152, 142))
-        y += 50
+            self.add_soft_button("back", (x, y, 436, 38), "返回主菜单",
+                                 enabled=True, font=self.f_small, tone="neutral")
+        y += 48
         # 提示
         self.message = self.message if self.message else "提示：白方先布阵，完成后轮到黑方（全程明牌）。"
         y = self.draw_wrapped(self.message, self.f_small, (156, 88, 68), x, y, 436, 24)
@@ -2538,13 +2610,11 @@ class App:
         st = self.state
         ctrl = self.can_control(st.turn)
         side = st.turn
-        badge_col = (252, 251, 247) if side == "white" else (246, 245, 241)
-        badge_txt = C_TEXT
-        br = pygame.Rect(x, y, 436, 46)
-        pygame.draw.rect(self.screen, badge_col, br, border_radius=12)
+        br = pygame.Rect(x, y, 436, 44)
+        pygame.draw.rect(self.screen, C_PANEL, br, border_radius=12)
         pygame.draw.rect(self.screen, C_LINE, br, width=1, border_radius=12)
         # 左侧棋子色圆点：白方金边暖白，黑方墨色
-        dcx, dcy = x + 23, y + 23
+        dcx, dcy = x + 23, y + 22
         if side == "white":
             pygame.draw.circle(self.screen, (255, 255, 252), (dcx, dcy), 8)
             pygame.draw.circle(self.screen, C_GOLD, (dcx, dcy), 8, 2)
@@ -2556,8 +2626,8 @@ class App:
             who = f"当前回合：黑方（电脑思考中…）"
         if st.phase == "over":
             who = "对局已结束 · 查看结果"
-        self.text(who, self.f_h2, badge_txt, x + 40, y + 8)
-        y += 56
+        self.text(who, self.f_h2, C_TEXT, x + 40, y + 7)
+        y += 54
 
         air = st.airborne_piece(side) if st.phase == "play" else None
         if st.phase == "over":
@@ -2571,15 +2641,17 @@ class App:
                       self.f_h1, C_TERRA if w != "draw" else C_ACCENT, x, y)
             y += 46
             if self.mode in ("single", "hotseat"):
-                self.add_button("restart", (x, y, 210, 46), "再来一局", enabled=True, color=C_ACCENT)
-                self.add_button("back", (x + 226, y, 210, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
-                return y + 60
-            self.add_button("restart", (x, y, 210, 46), "再来一局", enabled=True, color=C_ACCENT)
-            self.add_button("back", (x + 226, y, 210, 46), "返回主菜单", enabled=True, color=(158, 152, 142))
-            y += 56
-            self.add_soft_button("net_guide", (x, y, 436, 40), "安装免费组网工具",
+                self.add_button("restart", (x, y, 210, 44), "再来一局", enabled=True, color=C_ACCENT)
+                self.add_soft_button("back", (x + 226, y, 210, 44), "返回主菜单",
+                                     enabled=True, font=self.f_body, tone="neutral")
+                return y + 58
+            self.add_button("restart", (x, y, 210, 44), "再来一局", enabled=True, color=C_ACCENT)
+            self.add_soft_button("back", (x + 226, y, 210, 44), "返回主菜单",
+                                 enabled=True, font=self.f_body, tone="neutral")
+            y += 54
+            self.add_soft_button("net_guide", (x, y, 436, 38), "安装免费组网工具",
                                  enabled=True, font=self.f_small)
-            return y + 54
+            return y + 52
 
         # 待处理的对局请求（重开 / 求和 / 认输）：未同意或拒绝前冻结棋盘操作
         if self.pending_request is not None:
@@ -2587,9 +2659,9 @@ class App:
             kind = pr["kind"]
             from_side = pr["from"]
             outgoing = bool(pr.get("outgoing"))
-            card_r = pygame.Rect(x, y, 436, 236)
-            self.card(card_r, fill=C_PANEL, border=C_ACCENT_LINE, radius=16, shadow=False)
-            pygame.draw.rect(self.screen, C_ACCENT, (x + 16, y + 18, 4, 22), border_radius=2)
+            card_r = pygame.Rect(x, y, 436, 232)
+            self.card(card_r, fill=C_PANEL, border=C_ACCENT_LINE, radius=14, shadow=False)
+            pygame.draw.rect(self.screen, C_ACCENT, (x + 16, y + 18, 3, 18), border_radius=2)
             if outgoing:
                 title = f"已请求{REQUEST_CN[kind]} · 等待同意"
                 sub = ("已向对方发送请求，同意后才生效。\n等待响应期间暂不能行动。"
@@ -2612,10 +2684,10 @@ class App:
                 self.text(title, self.f_h2, C_TEXT, x + 30, y + 12)
                 cy = self.draw_wrapped(sub, self.f_small, C_SUB, x + 18, y + 54, 400, 23)
                 self.draw_wrapped(detail, self.f_small, C_TEXT, x + 18, cy + 4, 400, 23)
-                by2 = y + 176
-                self.add_button("req_accept", (x + 12, by2, 200, 44), "同意", enabled=True, color=C_ACCENT)
-                self.add_button("req_decline", (x + 224, by2, 200, 44), "拒绝", enabled=True,
-                                color=(176, 134, 122))
+                by2 = y + 174
+                self.add_button("req_accept", (x + 12, by2, 200, 42), "同意", enabled=True, color=C_ACCENT)
+                self.add_soft_button("req_decline", (x + 224, by2, 200, 42), "拒绝",
+                                     enabled=True, font=self.f_body, tone="terra")
             return y + 246
 
         if not ctrl:
@@ -2706,18 +2778,19 @@ class App:
                    and not st.expired_safe_pieces(side))
         if on_cannon:
             fire_ok = ctrl and st.can_fire(self.selected)
-            self.add_button("fire", (x, by, bw, bh), "开炮（占一回合）", enabled=fire_ok, color=C_TERRA)
-            self.add_button("stay", (x + 226, by, bw, bh), "待命（跳过）", enabled=stay_ok, color=(74, 104, 112))
-            by += 56
+            self.add_button("fire", (x, by, bw, 44), "开炮（占一回合）", enabled=fire_ok, color=C_TERRA)
+            self.add_soft_button("stay", (x + 226, by, bw, 44), "待命（跳过）", enabled=stay_ok, font=self.f_body)
+            by += 54
             if self.dests:
-                self.add_button("back", (x, by, 436, 40), "取消选中（右键亦可）", enabled=True, color=(166, 160, 150))
-                by += 50
+                self.add_soft_button("back", (x, by, 436, 38), "取消选中（右键亦可）",
+                                     enabled=True, font=self.f_small, tone="neutral")
+                by += 48
         else:
-            self.add_button("stay", (x, by, bw, bh), "待命（跳过回合）", enabled=stay_ok, color=(74, 104, 112))
+            self.add_soft_button("stay", (x, by, bw, 44), "待命（跳过回合）", enabled=stay_ok, font=self.f_body)
             if self.selected and st.can_takeoff(self.selected):
-                self.add_button("takeoff", (x + 226, by, bw, bh), "在此机场起飞（占一回合）",
+                self.add_button("takeoff", (x + 226, by, bw, 44), "在此机场起飞（占一回合）",
                                 enabled=True, color=C_ACCENT, font=self.f_small)
-            by += 56
+            by += 54
             if self.selected and st.can_takeoff(self.selected):
                 self.text("起飞后：下一回合必须选择任意空机场降落（也占一回合）", self.f_small, C_SUB, x, by)
                 by += 26
@@ -2727,22 +2800,22 @@ class App:
         by += 24
         req_ok = ctrl and st.phase == "play" and self.pending_request is None and not self.awaiting
         rw = 140
-        self.add_button("req_restart", (x, by, rw, 36), "重开", enabled=req_ok,
-                        color=(120, 138, 132), font=self.f_small)
-        self.add_button("req_draw", (x + rw + 8, by, rw, 36), "求和", enabled=req_ok,
-                        color=(74, 104, 112), font=self.f_small)
-        self.add_button("req_surrender", (x + 2 * (rw + 8), by, rw, 36), "认输", enabled=req_ok,
-                        color=(176, 134, 122), font=self.f_small)
+        self.add_soft_button("req_restart", (x, by, rw, 36), "重开", enabled=req_ok,
+                             font=self.f_small, tone="neutral")
+        self.add_soft_button("req_draw", (x + rw + 8, by, rw, 36), "求和", enabled=req_ok,
+                             font=self.f_small, tone="accent")
+        self.add_soft_button("req_surrender", (x + 2 * (rw + 8), by, rw, 36), "认输", enabled=req_ok,
+                             font=self.f_small, tone="terra")
         by += 46
         if self.mode in ("host", "client"):
-            self.add_button("back", (x, by, 210, 40), "返回菜单", enabled=True,
-                            color=(166, 160, 150))
-            self.add_soft_button("net_guide", (x + 226, by, 210, 40), "安装免费组网工具",
+            self.add_soft_button("back", (x, by, 210, 38), "返回菜单", enabled=True,
+                                 font=self.f_small, tone="neutral")
+            self.add_soft_button("net_guide", (x + 226, by, 210, 38), "安装免费组网工具",
                                  enabled=True, font=self.f_small)
         else:
-            self.add_button("back", (x, by, 436, 40), "返回菜单", enabled=True,
-                            color=(166, 160, 150))
-        by += 50
+            self.add_soft_button("back", (x, by, 436, 38), "返回菜单", enabled=True,
+                                 font=self.f_small, tone="neutral")
+        by += 48
         if self.message and not (self.mode == "single" and side == "black"):
             by = self.draw_wrapped(self.message, self.f_small, (156, 88, 68), x, by, 436, 24)
         return by

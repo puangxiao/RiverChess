@@ -341,12 +341,12 @@ def main():
     assert copied.last_action["to"] == "h5"
     print("last action metadata ok")
 
-    # 12. 新手交互教学：三档教程（概括 10 / 中等 18 / 详细 26）+ v1.2.0 新变化（3）
+    # 12. 新手交互教学：三档教程（概括 10 / 中等 18 / 详细 26）+ v1.2.0 和 v1.3.0 新变化（4）
     import tutorial as tut
     from config import GRID_NODES as NODES
     assert tut.LEVEL_ORDER == ["summary", "medium", "detail", "whatsnew"]
     assert tut.TUTORIAL_TOTAL == 26
-    assert [tut.LEVELS[k]["pages"] for k in tut.LEVEL_ORDER] == [10, 18, 26, 3]
+    assert [tut.LEVELS[k]["pages"] for k in tut.LEVEL_ORDER] == [10, 18, 26, 4]
     for level in tut.LEVEL_ORDER:
         steps = tut.get_steps(level)
         assert len(steps) == tut.LEVELS[level]["pages"]
@@ -434,7 +434,7 @@ def main():
                     assert ok
                 if si + 1 < len(stages):
                     assert ts.phase == "play" and ts.turn == "white", (level, step["key"], si)
-    print("tutorial steps ok (summary 10 / medium 18 / detail 26 / whatsnew 3)")
+    print("tutorial steps ok (summary 10 / medium 18 / detail 26 / whatsnew 4)")
 
     # 12.5 安全区停留上限：每个棋子终身累计 5 回合，满 5 后必须离开且终身不能再进
     sf = GameState()
