@@ -43,7 +43,7 @@ if not errorlevel 1 (
 rem 3) Nothing worked: show a clear message instead of silently closing
 echo.
 echo [RiverChess] Cannot start the game on this computer.
-echo   1. Run the installer (RiverChess_Setup_v1.2.0.exe) and use the shortcut, or
+echo   1. Run the installer (RiverChess_Setup_v1.3.0.exe) and use the shortcut, or
 echo   2. Run the packaged program:  publish folder \ dist \ RiverChess \ RiverChess.exe, or
 echo   3. Install Python 3.10+ and run:  pip install -r requirements.txt
 echo.
