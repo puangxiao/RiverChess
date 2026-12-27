@@ -4,6 +4,27 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.4.0] - 2026-12-27
+
+### 新增
+
+- **棋谱记录（保存每一步走法）**：
+  - 双方布阵完成后自动保存开局快照，此后每一步移动、吃子、同归于尽、拔旗、上下炮台、开炮、飞机起飞、飞机降落、待命、认输与和棋都会记入棋谱历史。
+  - 对局结束时自动把整局棋谱保存到本机记录目录（Windows 位于 `%LOCALAPPDATA%\RiverChess\records`），每局独立存档，随时可在主菜单打开复盘。
+  - 联机模式的主机 ↔ 客户端局面快照同步携带开局快照与完整走法历史，双方都能复盘整局。
+- **棋谱复盘（逐步回放 / 自动播放）**：
+  - 主菜单新增「棋谱复盘（回放 / 导出）」入口，列出最近保存的棋谱（时间、模式、步数、结果）。
+  - 复盘界面复用棋盘与棋谱侧栏：显示当前步数、对局结果、当前一步的完整记法、可点击跳转的走法列表；支持「上一步 / 下一步」「回到开局」「跳到终局」「播放 / 暂停 / 重新播放」，回放时同步播放吃子、开炮、飞机、拔旗等动作动效并标出最后落点。
+  - 支持键盘快捷键：空格 播放 / 暂停，← / → 单步回看，Home / End 跳到开局 / 终局。
+  - 复盘为只读模式，不会改动原对局或已保存棋谱。
+- **导出棋谱**：
+  - 对局结束页新增「复盘本局」「导出棋谱」按钮；复盘页也可点「导出棋谱（.txt）」。
+  - 导出的 `.txt` 棋谱使用 UTF-8 BOM，包含记录时间、对局模式与难度、对局结果、总步数、双方初始布阵及带编号的每一步中文记法，可用记事本直接打开或转发给朋友。
+- **交互式教程新增「v1.4.0 棋谱记录与复盘」**：新变化专栏改为「v1.2.0～v1.4.0 的新变化」（5 页），新增第 5 页规则判断讲解棋谱记录、回放与导出；选择页、完成页与教程说明同步更新。
+- **新增模块**：`game/game_record.py`（棋谱生成、回放重建、文本导出、本地存档与列表读取，仅用标准库）。
+- 同步更新 `README.md`、`CHANGELOG.md`、`规则表.md`、`RELEASING.md`、安装包脚本版本信息与界面预览图（含新增「棋谱复盘」「棋谱列表」「v1.4.0新变化」）。
+- 版本号更新为 v1.4.0（安装包名 `RiverChess_Setup_v1.4.0.exe`）。
+
 ## [1.3.0] - 2026-12-26
 
 ### 变更
@@ -112,7 +133,8 @@
 
 - `RiverChess_Setup_v1.0.0.exe`：Windows 10 / 11（64 位）安装包，内置运行环境，无需安装 Python。
 
-[未发布]: https://github.com/puangxiao/RiverChess/compare/v1.3.0...HEAD
+[未发布]: https://github.com/puangxiao/RiverChess/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/puangxiao/RiverChess/releases/tag/v1.4.0
 [1.3.0]: https://github.com/puangxiao/RiverChess/releases/tag/v1.3.0
 [1.2.0]: https://github.com/puangxiao/RiverChess/releases/tag/v1.2.0
 [1.1.0]: https://github.com/puangxiao/RiverChess/releases/tag/v1.1.0
