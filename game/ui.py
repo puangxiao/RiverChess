@@ -17,6 +17,7 @@ from config import (COLS, ROWS, ROW_TYPE, COL_TYPE, CANNONS, CANNON_BY_ID, MAX_S
 from engine import GameState
 import ai as ai_mod
 import tutorial as tutorial_mod
+import game_record as record_mod
 from net import NetSession, local_ip
 
 SW, SH = 1180, 860
@@ -144,6 +145,18 @@ class App:
         self.last_seen_seq = 0
         self.ov_hint = pygame.Surface((SW, SH), pygame.SRCALPHA)
         self.ov_fx = pygame.Surface((SW, SH), pygame.SRCALPHA)
+        # v1.4.0 棋谱记录 / 复盘
+        self.record_saved = False
+        self.record_save_path = ""
+        self.record_rows = []
+        self.replay_record = None
+        self.replay_states = []
+        self.replay_index = 0
+        self.replay_playing = False
+        self.replay_next_time = 0.0
+        self.replay_notice = ""
+        self.replay_return = "records"
+        self.replay_backup = None
 
     def _load_fonts(self):
         path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
@@ -344,6 +357,14 @@ class App:
             pygame.draw.lines(s, col, False, [(cx, cy - 8), (cx + 10, cy - 10), (cx + 10, cy + 5), (cx, cy + 7)], w)
             pygame.draw.line(s, col, (cx - 7, cy - 4), (cx - 3, cy - 4), 1)
             pygame.draw.line(s, col, (cx + 3, cy - 4), (cx + 7, cy - 4), 1)
+        elif key == "records":
+            # 棋谱纸页 + 回放三角，表示记录与复盘
+            pygame.draw.lines(s, col, False, [(cx - 9, cy - 11), (cx + 3, cy - 11),
+                                               (cx + 9, cy - 5), (cx + 9, cy + 11),
+                                               (cx - 9, cy + 11), (cx - 9, cy - 11)], w)
+            pygame.draw.line(s, col, (cx - 5, cy - 3), (cx + 3, cy - 3), 1)
+            pygame.draw.line(s, col, (cx - 5, cy + 2), (cx + 1, cy + 2), 1)
+            pygame.draw.polygon(s, col, [(cx - 4, cy + 6), (cx + 3, cy + 9), (cx - 4, cy + 12)])
 
     def draw_pill(self, rect, label, font=None, bg=None, fg=None, border=None):
         """通用小胶囊标签。"""
@@ -432,11 +453,12 @@ class App:
             ("hotseat", "双人模式（同一台电脑）", "白方先布阵，黑方后布阵，轮流落子"),
             ("host", "创建联机房间（主机 · 白方）", "同一 WiFi 可直接联机；不同 WiFi 请先安装免费组网工具"),
             ("join", "加入联机房间（客户端 · 黑方）", "输入主机 IP（可带 :50007）；不同 WiFi 请先用免费组网工具"),
-            ("tutorial", "新手教学（交互式）", "三档教程：概括 / 中等 / 详细 + v1.2.0 和 v1.3.0 新变化"),
+            ("tutorial", "新手教学（交互式）", "三档教程：概括 / 中等 / 详细 + v1.2.0～v1.4.0 新变化"),
+            ("records", "棋谱复盘（回放 / 导出）", "自动保存每一步走法；打开可逐步回放、自动播放并导出棋谱"),
         ]
 
     def draw_menu(self):
-        """v1.3.0 主菜单：暖纸留白 + 线条图标 + 轻量列表，减少卡片装饰。"""
+        """v1.4.0 主菜单：延续 v1.3.0 极简暖纸风格，加入棋谱复盘入口。"""
         self.screen.fill(C_BG)
         # 背景只保留两道极淡的“河岸”弧线，柔和页面上缘
         arc_layer = pygame.Surface((SW, SH), pygame.SRCALPHA)
@@ -451,9 +473,9 @@ class App:
 
         items = self.menu_items()
         self.menu_buttons = []
-        bw, bh, gap = 640, 66, 9
+        bw, bh, gap = 640, 58, 8
         x0 = (SW - bw) // 2
-        y0 = 178
+        y0 = 170
         for i, (key, title, sub) in enumerate(items):
             r = pygame.Rect(x0, y0 + i * (bh + gap), bw, bh)
             hover = r.collidepoint(self.mouse_pos)
@@ -461,13 +483,13 @@ class App:
             self.card(r, fill=C_CARD, border=C_ACCENT_LINE if hover else C_LINE,
                       radius=14, shadow=hover, width=1)
             if hover:
-                pygame.draw.rect(self.screen, C_ACCENT, (r.x, r.y + 15, 3, bh - 30), border_radius=2)
+                pygame.draw.rect(self.screen, C_ACCENT, (r.x, r.y + 13, 3, bh - 26), border_radius=2)
             # 线条图标（不使用 01~05 序号，画面更安静）
-            badge = pygame.Rect(r.x + 18, r.centery - 19, 38, 38)
-            pygame.draw.rect(self.screen, C_ACCENT_SOFT, badge, border_radius=11)
+            badge = pygame.Rect(r.x + 18, r.centery - 18, 36, 36)
+            pygame.draw.rect(self.screen, C_ACCENT_SOFT, badge, border_radius=10)
             self.draw_mode_icon(badge.centerx, badge.centery, key, C_ACCENT)
-            self.text(title, self.f_h2, C_ACCENT if hover else C_TEXT, r.x + 72, r.y + 8)
-            self.text(self.fit_text(sub, self.f_small, bw - 132), self.f_small, C_SUB, r.x + 73, r.y + 37)
+            self.text(title, self.f_h2, C_ACCENT if hover else C_TEXT, r.x + 72, r.y + 5)
+            self.text(self.fit_text(sub, self.f_small, bw - 132), self.f_small, C_SUB, r.x + 73, r.y + 32)
             # 右侧箭头：默认淡色，悬停变为墨绿
             ax, ay = r.right - 25, r.centery
             pygame.draw.line(self.screen, C_ACCENT if hover else (198, 198, 190), (ax - 5, ay), (ax + 4, ay), 2)
@@ -502,7 +524,7 @@ class App:
         self.text(tip_line2, self.f_tiny, C_SUB, SW // 2, tip_top + 39, center=True)
 
         # 版本落款
-        self.text("v1.3.0  ·  更简洁的界面，不变的对局", self.f_tiny, (152, 150, 143), SW // 2, 794, center=True)
+        self.text("v1.4.0  ·  棋谱记录与复盘，每一步都值得回看", self.f_tiny, (152, 150, 143), SW // 2, 794, center=True)
 
     # ================= 免费组网工具指引 =================
     def open_url(self, url):
@@ -881,12 +903,12 @@ class App:
         return True
 
     def draw_tutorial_select(self):
-        """新手教学选择：概括性 / 中等 / 详细 + v1.2.0 和 v1.3.0 新变化专栏。"""
+        """新手教学选择：概括性 / 中等 / 详细 + v1.2.0～v1.4.0 新变化专栏。"""
         self.screen.fill(C_BG)
         self.menu_buttons = []
         self.draw_eyebrow("INTERACTIVE TUTORIAL  ·  LEARN BY DOING", 26)
         self.text("新手教学 · 选择教程", self.f_title, C_TEXT, SW // 2, 48, center=True)
-        self.text("三档从零讲起：概括 / 中等 / 详细  ·  另设「v1.2.0 和 v1.3.0 的新变化」专栏",
+        self.text("三档从零讲起：概括 / 中等 / 详细  ·  另设「v1.2.0～v1.4.0 的新变化」专栏",
                   self.f_body, C_SUB, SW // 2, 104, center=True)
         bw, bh, gap = 780, 114, 10
         x0 = (SW - bw) // 2
@@ -1128,7 +1150,7 @@ class App:
             "机场：任意空机场起降，王不能乘机",
             "回合待命；重开 / 求和 / 认输均需对方同意",
             "拔旗或杀王获胜；联机：同 WiFi 直连或组网",
-            "v1.3.0：界面更美观、简洁、简约，规则不变",
+            "v1.4.0 新增棋谱记录、复盘与导出",
         ]
         box_h = 16 + len(learned) * 28 + 8
         box = pygame.Rect(x, y, w, box_h)
@@ -1142,6 +1164,354 @@ class App:
         self._tut_pre_nav_bottom = box.bottom
         self._tut_overlap = False
         self._draw_tutorial_nav(x, w, 798)
+
+    # ================= v1.4.0 棋谱记录 / 复盘 =================
+    def open_records(self):
+        self.scene = "records"
+        self.buttons = []
+        self.record_rows = record_mod.list_saved_records(8)
+        self.replay_notice = ""
+
+    def maybe_autosave_record(self):
+        st = self.state
+        if st is None or st.phase != "over" or self.record_saved:
+            return
+        if self.mode not in ("single", "hotseat", "host", "client"):
+            return
+        if not st.initial_state:
+            return
+        rec = record_mod.build_record(st, self.mode, self.ai_level)
+        try:
+            self.record_save_path = record_mod.autosave_record(rec)
+            self.record_saved = True
+        except Exception:
+            pass
+
+    def open_replay(self, record, return_to="records"):
+        """载入棋谱并重建每一步局面，进入逐步复盘界面。"""
+        states = record_mod.rebuild_states(record)
+        if not states:
+            self.replay_notice = "这份棋谱缺少初始布阵，无法回放。"
+            self.scene = "records"
+            return False
+        if return_to == "game":
+            self.replay_backup = {
+                "state": self.state, "mode": self.mode, "local_side": self.local_side,
+                "message": self.message, "net_status": self.net_status,
+            }
+        else:
+            self.replay_backup = None
+        self.replay_record = record
+        self.replay_states = states
+        self.replay_index = 0
+        self.replay_playing = False
+        self.replay_next_time = 0.0
+        self.replay_notice = ""
+        self.replay_return = return_to
+        self.scene = "replay"
+        self.buttons = []
+        self.selected = None
+        self.dests = {}
+        self.effects = []
+        self.last_seen_seq = 0
+        self.state = states[0]
+        return True
+
+    def start_replay_current(self):
+        if self.state is None:
+            return
+        rec = record_mod.build_record(self.state, self.mode, self.ai_level)
+        if rec and rec.get("initial"):
+            self.open_replay(rec, return_to="game")
+        else:
+            self.message = "本局尚未完成双方布阵，暂时没有可回放的棋谱。"
+
+    def leave_replay(self):
+        self.replay_playing = False
+        if self.replay_return == "game" and self.replay_backup:
+            b = self.replay_backup
+            self.state = b["state"]
+            self.mode = b["mode"]
+            self.local_side = b["local_side"]
+            self.message = b["message"]
+            self.net_status = b["net_status"]
+            self.replay_backup = None
+            self.scene = "game"
+            self.selected = None
+            self.dests = {}
+            self.effects = []
+            if self.state is not None:
+                self.last_seen_seq = self.state.action_seq
+            return
+        self.state = None
+        self.selected = None
+        self.dests = {}
+        self.effects = []
+        self.record_rows = record_mod.list_saved_records(8)
+        self.scene = "records"
+
+    def set_replay_index(self, idx, animate=True):
+        if not self.replay_states:
+            return
+        idx = max(0, min(int(idx), len(self.replay_states) - 1))
+        self.replay_index = idx
+        self.state = self.replay_states[idx]
+        self.selected = None
+        self.dests = {}
+        self.effects = []
+        if animate and idx > 0 and self.state.last_action:
+            self.spawn_effect(self.state.last_action)
+        if idx >= len(self.replay_states) - 1:
+            self.replay_playing = False
+
+    def toggle_replay(self):
+        if not self.replay_states:
+            return
+        if self.replay_playing:
+            self.replay_playing = False
+            return
+        if self.replay_index >= len(self.replay_states) - 1:
+            self.set_replay_index(0, animate=False)
+        self.replay_playing = True
+        self.replay_next_time = time.time() + 0.25
+        self.replay_notice = ""
+
+    def update_replay(self):
+        if not self.replay_playing or not self.replay_states:
+            return
+        now = time.time()
+        if now < self.replay_next_time:
+            return
+        if self.replay_index >= len(self.replay_states) - 1:
+            self.replay_playing = False
+            return
+        self.set_replay_index(self.replay_index + 1)
+        self.replay_next_time = now + 0.85
+
+    def _ask_save_path(self, default_name):
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            initial_dir = os.path.join(os.path.expanduser("~"), "Documents")
+            if not os.path.isdir(initial_dir):
+                initial_dir = os.path.expanduser("~")
+            path = filedialog.asksaveasfilename(
+                title="导出棋谱",
+                initialdir=initial_dir,
+                initialfile=default_name,
+                defaultextension=".txt",
+                filetypes=[("棋谱文本", "*.txt"), ("所有文件", "*.*")],
+                parent=root,
+            )
+            root.destroy()
+            return path or None
+        except Exception:
+            return None
+
+    def _export_record(self, record):
+        if not record:
+            return False
+        stamp = time.strftime("%Y%m%d_%H%M")
+        path = self._ask_save_path(f"河岸风云_棋谱_{stamp}.txt")
+        if not path:
+            return False
+        try:
+            record_mod.export_score_text(record, path)
+        except Exception as e:
+            notice = f"导出失败：{e}"
+            if self.scene == "replay":
+                self.replay_notice = notice
+            else:
+                self.message = notice
+            return False
+        notice = f"棋谱已导出：{os.path.basename(path)}"
+        if self.scene == "replay":
+            self.replay_notice = notice
+        else:
+            self.message = notice
+        return True
+
+    def export_current_record(self):
+        if self.state is None:
+            return False
+        rec = record_mod.build_record(self.state, self.mode, self.ai_level)
+        return self._export_record(rec)
+
+    def export_replay_record(self):
+        return self._export_record(self.replay_record)
+
+    def draw_record_select(self):
+        """棋谱复盘列表：展示最近自动保存的棋谱，点击进入回放 / 导出。"""
+        self.screen.fill(C_BG)
+        self.menu_buttons = []
+        self.draw_eyebrow("GAME RECORDS  ·  REPLAY & EXPORT", 24)
+        self.text("棋谱复盘 · 回放与导出", self.f_h1, C_TEXT, SW // 2, 52, center=True)
+        self.text("每一局结束后自动保存每一步走法；点开任意棋谱即可逐步回看、自动播放或导出 .txt 棋谱",
+                  self.f_small, C_SUB, SW // 2, 94, center=True)
+        pygame.draw.line(self.screen, C_LINE, (68, 128), (SW - 68, 128), 1)
+
+        rows = self.record_rows
+        if not rows:
+            card = pygame.Rect((SW - 680) // 2, 205, 680, 232)
+            self.card(card, fill=C_CARD, border=C_LINE, radius=18, shadow=True)
+            pygame.draw.rect(self.screen, C_ACCENT_SOFT, (card.centerx - 24, card.y + 34, 48, 48), border_radius=14)
+            self.draw_mode_icon(card.centerx, card.y + 58, "records", C_ACCENT)
+            self.text("还没有保存的棋谱", self.f_h2, C_TEXT, card.centerx, card.y + 96, center=True)
+            self.text("完成一局对战后会自动保存；对局结束时也可点「复盘本局」立即回看。",
+                      self.f_small, C_SUB, card.centerx, card.y + 136, center=True)
+            self.text("当前版本 v1.4.0 · 棋谱保存每一步走法，可逐步回放与导出",
+                      self.f_tiny, (152, 150, 143), card.centerx, card.y + 174, center=True)
+        else:
+            shown = rows[:6]
+            self.text(f"最近保存的棋谱（显示最近 {len(shown)} 局）", self.f_small, C_SUB, 254, 142)
+            top, rh, gap, rw = 170, 76, 9, 672
+            x0 = (SW - rw) // 2
+            for i, row in enumerate(shown):
+                rec = row["record"]
+                r = pygame.Rect(x0, top + i * (rh + gap), rw, rh)
+                hover = r.collidepoint(self.mouse_pos)
+                self.card(r, fill=C_CARD, border=C_ACCENT_LINE if hover else C_LINE,
+                          radius=14, shadow=hover, width=1)
+                if hover:
+                    pygame.draw.rect(self.screen, C_ACCENT, (r.x, r.y + 15, 3, rh - 30), border_radius=2)
+                mode_cn = rec.get("mode_cn") or "对局"
+                if rec.get("mode") == "single" and rec.get("ai_level"):
+                    mode_cn += f"（难度 {rec['ai_level']} 级）"
+                created = (rec.get("created_at") or "")[:16]
+                moves_n = len(rec.get("moves") or [])
+                result = (rec.get("result") or {}).get("text") or "进行中"
+                title = f"{created}  ·  {mode_cn}"
+                self.text(self.fit_text(title, self.f_body, rw - 180), self.f_body, C_TEXT, r.x + 24, r.y + 10)
+                sub = f"共 {moves_n} 步  ·  {result}"
+                self.text(self.fit_text(sub, self.f_small, rw - 180), self.f_small, C_SUB, r.x + 25, r.y + 40)
+                if i == 0:
+                    self.draw_pill(pygame.Rect(r.right - 138, r.y + 13, 54, 24), "最新",
+                                   font=self.f_tiny, bg=C_ACCENT_SOFT, fg=C_ACCENT, border=C_ACCENT_LINE)
+                self.text("回放 ›", self.f_small, C_ACCENT if hover else C_SUB, r.right - 22, r.y + 28, right=True)
+                self.menu_buttons.append((r, f"rec_open_{i}"))
+
+        back_r = pygame.Rect((SW - 200) // 2, 708, 200, 42)
+        self.draw_soft_button(back_r, "返回主菜单", font=self.f_body, tone="neutral")
+        self.menu_buttons.append((back_r, "records_back"))
+        self.text("棋谱自动保存在本机；导出后可发给朋友或留存复盘。",
+                  self.f_tiny, (152, 150, 143), SW // 2, 774, center=True)
+
+    def draw_replay(self):
+        """棋谱回放界面：复用棋盘，只通过右侧控制栏切换步骤，不响应棋盘落子。"""
+        self.screen.fill(C_BG)
+        self.buttons = []
+        self.selected = None
+        self.dests = {}
+        if self.state is None:
+            self.text("没有可回放的棋谱", self.f_h1, C_TEXT, SW // 2, SH // 2 - 20, center=True)
+            return
+        self.draw_board()
+        self.draw_replay_sidebar()
+
+    def draw_replay_sidebar(self):
+        rec = self.replay_record
+        states = self.replay_states
+        idx = self.replay_index
+        total = max(0, len(states) - 1)
+        st = self.state
+        s = self.screen
+        x = SX
+        panel = pygame.Rect(SX - 14, 8, SW - SX + 6, SH - 16)
+        self.card(panel, fill=C_CARD, border=C_LINE, radius=22, shadow=True)
+
+        # 标题 + 步数胶囊
+        pygame.draw.rect(s, C_ACCENT, (x, 27, 3, 18), border_radius=2)
+        self.text("棋谱复盘", self.f_h2, C_TEXT, x + 12, 22)
+        self.draw_pill(pygame.Rect(SW - 134, 22, 108, 28), f"{idx} / {total} 步",
+                       font=self.f_tiny, bg=C_ACCENT_SOFT, fg=C_ACCENT, border=C_ACCENT_LINE)
+
+        mode_cn = rec.get("mode_cn") or "对局"
+        if rec.get("mode") == "single" and rec.get("ai_level"):
+            mode_cn += f"（难度 {rec['ai_level']} 级）"
+        result_text = (rec.get("result") or {}).get("text") or "进行中"
+        self.text(self.fit_text(mode_cn, self.f_small, 436), self.f_small, C_SUB, x, 56)
+        self.text(self.fit_text(f"结果：{result_text}", self.f_label, 436), self.f_label, C_ACCENT, x, 80)
+
+        # 当前一步卡片
+        card_r = pygame.Rect(x, 104, 436, 86)
+        self.card(card_r, fill=C_PANEL, border=C_LINE, radius=12, shadow=False)
+        if idx == 0:
+            title = "初始局面"
+            detail = "布阵完成，白方先手。点「下一步」或「播放」开始回看。"
+        else:
+            mv = (rec.get("moves") or [])[idx - 1]
+            side_cn = {"white": "白方", "black": "黑方", "both": "双方"}.get(mv.get("side"), "")
+            title = f"第 {idx} 步" + (f" · {side_cn}" if side_cn else "")
+            detail = mv.get("text") or ""
+        self.text(title, self.f_label, C_ACCENT, x + 14, 114)
+        self.text(self.fit_text(detail, self.f_small, 408), self.f_small, C_TEXT, x + 14, 142)
+
+        # 走法列表
+        self.text("走法列表（点击可跳到该步）", self.f_tiny, C_SUB, x, 202)
+        moves = rec.get("moves") or []
+        max_rows, row_h = 13, 23
+        start = 0
+        if len(moves) > max_rows:
+            start = max(0, min(idx - max_rows // 2, len(moves) - max_rows))
+        rows_y = 224
+        for line_i in range(max_rows):
+            mi = start + line_i
+            if mi >= len(moves):
+                break
+            ply = mi + 1
+            mv = moves[mi]
+            rr = pygame.Rect(x, rows_y + line_i * row_h, 436, row_h)
+            selected = (ply == idx)
+            hover = rr.collidepoint(self.mouse_pos)
+            if selected:
+                pygame.draw.rect(s, C_ACCENT_SOFT, rr, border_radius=7)
+                pygame.draw.rect(s, C_ACCENT, (rr.x + 2, rr.y + 5, 3, rr.h - 10), border_radius=2)
+            elif hover:
+                pygame.draw.rect(s, C_SAND, rr, border_radius=7)
+            label = f"{ply:>3}. {mv.get('text', '')}"
+            col = C_ACCENT if selected else (C_TEXT if hover else C_INK_SOFT)
+            self.text(self.fit_text(label, self.f_small, 424), self.f_small, col, rr.x + 10, rr.y + 1)
+            self.buttons.append((rr, f"rep_goto_{ply}", True))
+
+        # 分割线
+        pygame.draw.line(s, C_LINE, (x, 540), (SW - 26, 540), 1)
+
+        # 回放控制
+        prev_ok = idx > 0
+        next_ok = idx < total
+        if self.replay_playing:
+            toggle_label = "暂停"
+        elif idx >= total and total > 0:
+            toggle_label = "重新播放"
+        else:
+            toggle_label = "播放"
+        self.add_soft_button("rep_prev", (x, 552, 140, 44), "上一步", enabled=prev_ok,
+                             font=self.f_small, tone="neutral")
+        self.add_button("rep_toggle", (x + 148, 552, 140, 44), toggle_label,
+                        enabled=total > 0, color=C_ACCENT, font=self.f_body)
+        self.add_soft_button("rep_next", (x + 296, 552, 140, 44), "下一步", enabled=next_ok,
+                             font=self.f_small, tone="neutral")
+        self.add_soft_button("rep_start", (x, 606, 214, 38), "回到开局", enabled=prev_ok,
+                             font=self.f_small, tone="neutral")
+        self.add_soft_button("rep_end", (x + 222, 606, 214, 38), "跳到终局", enabled=next_ok,
+                             font=self.f_small, tone="neutral")
+        self.add_soft_button("rep_export", (x, 654, 436, 44), "导出棋谱（.txt）", enabled=True,
+                             font=self.f_body, tone="accent")
+        self.add_soft_button("rep_back", (x, 708, 436, 38), "返回", enabled=True,
+                             font=self.f_small, tone="neutral")
+
+        # 导出提示 / 快捷键说明
+        if self.replay_notice:
+            self.draw_wrapped(self.replay_notice, self.f_small, C_ACCENT, x, 756, 436, 22)
+        else:
+            self.text("快捷键：空格 播放 / 暂停  ·  ← / → 单步回看", self.f_tiny, C_SUB, x, 760)
+            self.text("回放只读取棋谱，不会改动原对局或保存文件。", self.f_tiny, C_SUB, x, 784)
+            if idx == total and total > 0:
+                self.text("已到终局：可点「重新播放」或「导出棋谱」留存本局。",
+                          self.f_tiny, C_ACCENT, x, 808)
 
     # ================= 开局 =================
     def new_game(self, mode):
@@ -1158,6 +1528,8 @@ class App:
         self.net_status = ""
         self.effects = []
         self.last_seen_seq = 0
+        self.record_saved = False
+        self.record_save_path = ""
         if mode == "single":
             self.local_side = "white"
         elif mode == "hotseat":
@@ -1186,6 +1558,8 @@ class App:
         self.pending_request = None
         self.effects = []
         self.last_seen_seq = 0
+        self.record_saved = False
+        self.record_save_path = ""
 
     def restart_game(self):
         """再来一局：单机/双人直接重开；联机通过同一连接由主机重置并同步。"""
@@ -1421,8 +1795,34 @@ class App:
 
     # ================= 事件 =================
     def on_event(self, ev):
+        if ev.type == pygame.KEYDOWN and self.scene == "replay":
+            if ev.key == pygame.K_ESCAPE:
+                self.leave_replay()
+                return
+            if ev.key == pygame.K_SPACE:
+                self.toggle_replay()
+                return
+            if ev.key in (pygame.K_LEFT, pygame.K_a):
+                self.replay_playing = False
+                self.set_replay_index(self.replay_index - 1)
+                return
+            if ev.key in (pygame.K_RIGHT, pygame.K_d):
+                self.replay_playing = False
+                self.set_replay_index(self.replay_index + 1)
+                return
+            if ev.key == pygame.K_HOME:
+                self.replay_playing = False
+                self.set_replay_index(0)
+                return
+            if ev.key == pygame.K_END:
+                self.replay_playing = False
+                self.set_replay_index(len(self.replay_states) - 1)
+                return
         if ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE:
             if self.scene == "difficulty":
+                self.scene = "menu"
+                return
+            if self.scene == "records":
                 self.scene = "menu"
                 return
             if self.scene == "netguide":
@@ -1457,11 +1857,17 @@ class App:
         self.scene = "menu"
 
     def on_click(self, pos):
-        if self.scene in ("menu", "difficulty", "netguide", "tutorial_select"):
+        if self.scene in ("menu", "difficulty", "netguide", "tutorial_select", "records"):
             for r, key in self.menu_buttons:
                 if r.collidepoint(pos):
                     self.menu_click(key)
                     break
+            return
+        if self.scene == "replay":
+            for rect, key, enabled in self.buttons:
+                if enabled and rect.collidepoint(pos):
+                    self.on_button(key)
+                    return
             return
         if self.scene == "tutorial":
             for rect, key, enabled in self.buttons:
@@ -1508,6 +1914,17 @@ class App:
             self.open_net_guide(True)
         elif key == "tutorial":
             self.open_tutorial_select()
+        elif key == "records":
+            self.open_records()
+        elif key == "records_back":
+            self.scene = "menu"
+        elif key.startswith("rec_open_"):
+            try:
+                idx = int(key.split("_")[-1])
+            except Exception:
+                return
+            if 0 <= idx < len(self.record_rows):
+                self.open_replay(self.record_rows[idx]["record"], return_to="records")
         elif key.startswith("tut_level_"):
             self.start_tutorial(key[len("tut_level_"):])
         elif key == "tut_prev":
@@ -1561,6 +1978,8 @@ class App:
             self.setup_kind = "QUEEN"
             self.effects = []
             self.last_seen_seq = 0
+            self.record_saved = False
+            self.record_save_path = ""
             self.net_status = "已连接主机，同步中…"
             self.scene = "game"
 
@@ -1695,7 +2114,39 @@ class App:
 
     def on_button(self, key):
         if key == "back":
-            self.back_to_menu()
+            if self.scene == "replay":
+                self.leave_replay()
+            else:
+                self.back_to_menu()
+        elif key == "replay":
+            self.start_replay_current()
+        elif key == "export_record":
+            self.export_current_record()
+        elif key == "rep_prev":
+            self.replay_playing = False
+            self.set_replay_index(self.replay_index - 1)
+        elif key == "rep_next":
+            self.replay_playing = False
+            self.set_replay_index(self.replay_index + 1)
+        elif key == "rep_toggle":
+            self.toggle_replay()
+        elif key == "rep_start":
+            self.replay_playing = False
+            self.set_replay_index(0)
+        elif key == "rep_end":
+            self.replay_playing = False
+            self.set_replay_index(len(self.replay_states) - 1)
+        elif key == "rep_export":
+            self.export_replay_record()
+        elif key == "rep_back":
+            self.leave_replay()
+        elif key.startswith("rep_goto_"):
+            try:
+                ply = int(key.split("_")[-1])
+            except Exception:
+                return
+            self.replay_playing = False
+            self.set_replay_index(ply)
         elif key == "stay":
             self.do_action({"type": "stay"})
         elif key == "fire":
@@ -1787,6 +2238,9 @@ class App:
 
     # ================= 更新（网络 / AI） =================
     def update(self):
+        if self.scene == "replay":
+            self.update_replay()
+            return
         if self.scene != "game":
             return
         if self.net:
@@ -1847,6 +2301,7 @@ class App:
                 self.on_state_changed()
             if new_state.phase == "over":
                 self.pending_request = None
+                self.maybe_autosave_record()
             elif new_state.phase == "setup_black" and not self.message:
                 self.message = "主机已布阵完成，请黑方布阵"
         elif t == "action" and self.mode == "host":
@@ -1913,6 +2368,10 @@ class App:
             self.draw_tutorial_select()
         elif self.scene == "tutorial":
             self.draw_tutorial()
+        elif self.scene == "records":
+            self.draw_record_select()
+        elif self.scene == "replay":
+            self.draw_replay()
         else:
             self.draw_game()
 
@@ -2091,14 +2550,16 @@ class App:
                     tip = "教学操作：" + goal + "\n右键取消选中；金色光圈会指出当前应点的位置。"
                 else:
                     tip = "教学提示：读完右侧「规则精讲」后，在右侧选择正确答案。\n右键取消选中；选错会给出原因，可重新选择。"
+        elif self.scene == "replay":
+            tip = "棋谱回放：金色标记为当前步的最后落点；用右侧「上一步 / 播放 / 下一步」回看整局。\n回放模式只读棋谱，不会改动原对局；可点击右侧走法列表跳到任意一步。"
         elif st.phase in ("setup_white", "setup_black"):
             tip = "布阵：先选兵种，再点己方半区空格摆放；点已摆放的己方棋子可收回。\n不能放在大本营 / 营 / 机场（这些是安全区与机场设施）。"
         else:
             tip = "左键选子 → 点圈落子（绿=移动 · 红=吃子 · 橙=同归于尽 · 紫=拔旗 · 蓝=上下炮台）\n金圈=上一步 · 右键取消选中"
         self.draw_wrapped(tip, self.f_small, C_SUB, 44, 748, 616, 23)
 
-        # 结束横幅
-        if st.phase == "over":
+        # 结束横幅（复盘模式不遮挡棋盘，结果已显示在右侧）
+        if st.phase == "over" and self.scene != "replay":
             banner = pygame.Rect(102, 330, 500, 140)
             self.card(banner, fill=C_CARD, border=C_LINE, radius=20, shadow=True)
             pygame.draw.rect(s, C_ACCENT, (banner.centerx - 18, banner.y + 16, 36, 4), border_radius=2)
@@ -2118,8 +2579,10 @@ class App:
                         sub = "本步已结束！点击右侧「下一步」完成教学"
                     else:
                         sub = "拔旗成功！点击右侧「下一步」完成教学"
+            elif self.scene == "replay":
+                sub = "棋谱终局：可点上一步回看，或导出棋谱留存"
             else:
-                sub = "点击右侧“再来一局”或“返回菜单”"
+                sub = "点击右侧“再来一局”“复盘本局”或“返回菜单”"
             self.text(sub, self.f_small, C_SUB,
                       banner.centerx, banner.y + 90, center=True)
 
@@ -2135,6 +2598,7 @@ class App:
             self.effects = []
             self.last_seen_seq = 0
             return
+        self.maybe_autosave_record()
         seq = st.action_seq
         if seq < self.last_seen_seq:
             self.last_seen_seq = seq
@@ -2322,7 +2786,7 @@ class App:
                     painted = True
 
         # 当前方可降落：任意空机场高亮
-        if st.phase == "play" and st.airborne_piece(st.turn) is not None and self.can_control(st.turn):
+        if st.phase == "play" and st.airborne_piece(st.turn) is not None and self.can_control(st.turn) and self.scene != "replay":
             for a in st.legal_landings():
                 ax, ay = node_xy(a)
                 pygame.draw.circle(layer, (*C_AIR, 48), (ax, ay), 24)
@@ -2640,18 +3104,20 @@ class App:
             self.text(self.fit_text(f"对局结束：{msg}", self.f_h1, 436),
                       self.f_h1, C_TERRA if w != "draw" else C_ACCENT, x, y)
             y += 46
-            if self.mode in ("single", "hotseat"):
-                self.add_button("restart", (x, y, 210, 44), "再来一局", enabled=True, color=C_ACCENT)
-                self.add_soft_button("back", (x + 226, y, 210, 44), "返回主菜单",
-                                     enabled=True, font=self.f_body, tone="neutral")
-                return y + 58
             self.add_button("restart", (x, y, 210, 44), "再来一局", enabled=True, color=C_ACCENT)
+            self.add_soft_button("replay", (x + 226, y, 210, 44), "复盘本局",
+                                 enabled=bool(st.initial_state), font=self.f_body)
+            y += 52
+            self.add_soft_button("export_record", (x, y, 210, 44), "导出棋谱",
+                                 enabled=True, font=self.f_body, tone="neutral")
             self.add_soft_button("back", (x + 226, y, 210, 44), "返回主菜单",
                                  enabled=True, font=self.f_body, tone="neutral")
             y += 54
-            self.add_soft_button("net_guide", (x, y, 436, 38), "安装免费组网工具",
-                                 enabled=True, font=self.f_small)
-            return y + 52
+            if self.mode in ("host", "client"):
+                self.add_soft_button("net_guide", (x, y, 436, 38), "安装免费组网工具",
+                                     enabled=True, font=self.f_small)
+                return y + 52
+            return y + 8
 
         # 待处理的对局请求（重开 / 求和 / 认输）：未同意或拒绝前冻结棋盘操作
         if self.pending_request is not None:

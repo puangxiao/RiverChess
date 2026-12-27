@@ -341,12 +341,12 @@ def main():
     assert copied.last_action["to"] == "h5"
     print("last action metadata ok")
 
-    # 12. 新手交互教学：三档教程（概括 10 / 中等 18 / 详细 26）+ v1.2.0 和 v1.3.0 新变化（4）
+    # 12. 新手交互教学：三档教程（概括 10 / 中等 18 / 详细 26）+ v1.2.0～v1.4.0 新变化（5）
     import tutorial as tut
     from config import GRID_NODES as NODES
     assert tut.LEVEL_ORDER == ["summary", "medium", "detail", "whatsnew"]
     assert tut.TUTORIAL_TOTAL == 26
-    assert [tut.LEVELS[k]["pages"] for k in tut.LEVEL_ORDER] == [10, 18, 26, 4]
+    assert [tut.LEVELS[k]["pages"] for k in tut.LEVEL_ORDER] == [10, 18, 26, 5]
     for level in tut.LEVEL_ORDER:
         steps = tut.get_steps(level)
         assert len(steps) == tut.LEVELS[level]["pages"]
@@ -434,7 +434,7 @@ def main():
                     assert ok
                 if si + 1 < len(stages):
                     assert ts.phase == "play" and ts.turn == "white", (level, step["key"], si)
-    print("tutorial steps ok (summary 10 / medium 18 / detail 26 / whatsnew 4)")
+    print("tutorial steps ok (summary 10 / medium 18 / detail 26 / whatsnew 5)")
 
     # 12.5 安全区停留上限：每个棋子终身累计 5 回合，满 5 后必须离开且终身不能再进
     sf = GameState()
@@ -538,6 +538,79 @@ def main():
     assert ai.decide_request("surrender", bad, "black", 3)[0] is True
     assert ai.decide_request("surrender", bad, "black", 1)[0] is False
     print("requests + AI consent policy ok")
+
+    # 14. v1.4.0 棋谱记录：保存每一步、重建回放局面、文本导出与本地存档
+    import tempfile, shutil
+    import game_record as rec_mod
+    st_rec = GameState()
+    st_rec.pieces = [
+        {"id": 0, "side": "white", "kind": "KING", "node": "a11", "safe_turns": 0},
+        {"id": 1, "side": "white", "kind": "QUEEN", "node": "h4", "safe_turns": 0},
+        {"id": 2, "side": "white", "kind": "ROOK", "node": "c4", "safe_turns": 0},
+        {"id": 3, "side": "white", "kind": "PAWN", "node": "d5", "safe_turns": 0},
+        {"id": 4, "side": "white", "kind": "ROOK", "node": "i2", "safe_turns": 0},
+        {"id": 5, "side": "black", "kind": "KING", "node": "j1", "safe_turns": 0},
+        {"id": 6, "side": "black", "kind": "PAWN", "node": "h5", "safe_turns": 0},
+        {"id": 7, "side": "black", "kind": "PAWN", "node": "b4", "safe_turns": 0},
+        {"id": 8, "side": "black", "kind": "FLAG", "node": "i5", "safe_turns": 0},
+    ]
+    st_rec.next_id = 9
+    st_rec.phase = "play"; st_rec.turn = "white"
+    st_rec._capture_initial_state()
+    seq_actions = [
+        {"type": "move", "from": "h4", "to": "h5"},
+        {"type": "stay"},
+        {"type": "move", "from": "c4", "to": "C0"},
+        {"type": "stay"},
+        {"type": "fire", "from": "C0"},
+        {"type": "stay"},
+        {"type": "move", "from": "C0", "to": "b4"},
+        {"type": "stay"},
+        {"type": "move", "from": "h5", "to": "i5"},
+    ]
+    for act in seq_actions:
+        ok, msg = st_rec.apply(act)
+        assert ok, (act, msg)
+    assert st_rec.phase == "over" and st_rec.winner == "white"
+    assert len(st_rec.history) == 9, st_rec.history
+    assert "炮台开火" in st_rec.history[4]["text"] and "拔旗" in st_rec.history[-1]["text"]
+    # 序列化往返保留开局快照与完整历史
+    copied_rec = GameState.from_dict(st_rec.to_dict())
+    assert len(copied_rec.history) == 9 and copied_rec.initial_state
+    # 生成棋谱并回放重建每一步
+    record = rec_mod.build_record(st_rec, "single", 3)
+    assert record["result"]["winner"] == "white" and "拔旗" in record["result"]["text"]
+    assert len(record["moves"]) == 9
+    states = rec_mod.rebuild_states(record)
+    assert len(states) == 10, len(states)
+    assert states[0].piece_at("h5")["kind"] == "PAWN"
+    assert states[1].piece_at("h5")["kind"] == "QUEEN" and states[1].piece_at("h5")["side"] == "white"
+    assert states[3].piece_at("C0")["kind"] == "ROOK" and states[3].shots["C0"] == 5
+    assert states[5].shots["C0"] == 4 and states[5].piece_at("b4") is None
+    assert states[7].piece_at("b4")["kind"] == "ROOK" and states[7].piece_at("C0") is None
+    assert states[-1].winner == "white" and states[-1].phase == "over"
+    score_txt = rec_mod.record_to_score_text(record)
+    assert "初始布阵" in score_txt and "行棋记法" in score_txt and "总步数：9 步" in score_txt
+    assert "炮台开火" in score_txt and "拔旗" in score_txt and "白方胜（拔旗获胜）" in score_txt
+    tmpdir = tempfile.mkdtemp(prefix="riverchess_record_")
+    old_dir = os.environ.get("RIVERCHESS_RECORDS_DIR")
+    try:
+        os.environ["RIVERCHESS_RECORDS_DIR"] = tmpdir
+        saved_path = rec_mod.autosave_record(record)
+        assert os.path.isfile(saved_path)
+        rows = rec_mod.list_saved_records(8)
+        assert len(rows) == 1 and rows[0]["record"]["moves"][0]["text"].startswith("白方")
+        txt_path = os.path.join(tmpdir, "score.txt")
+        rec_mod.export_score_text(record, txt_path)
+        assert os.path.isfile(txt_path) and os.path.getsize(txt_path) > 100
+        assert rec_mod.rebuild_states(rows[0]["record"])[-1].winner == "white"
+    finally:
+        if old_dir is None:
+            os.environ.pop("RIVERCHESS_RECORDS_DIR", None)
+        else:
+            os.environ["RIVERCHESS_RECORDS_DIR"] = old_dir
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    print("v1.4.0 record / replay / export ok")
 
     print("ALL ENGINE TESTS PASSED")
 

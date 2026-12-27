@@ -27,6 +27,9 @@ class GameState:
         #            "kind": "QUEEN", "result": "capture", "victims": [...]}
         self.action_seq = 0
         self.last_action = None
+        # 棋谱记录：initial_state 保存双方布阵完成后的开局快照；history 保存此后每一步动作与文字记法
+        self.initial_state = None
+        self.history = []
 
     # ---------- 基础查询 ----------
     def piece_at(self, node):
@@ -127,6 +130,26 @@ class GameState:
         self.last_action = act
         return act
 
+    def _capture_initial_state(self):
+        """双方布阵完成后保存开局快照，供棋谱回放重建初始局面。"""
+        self.initial_state = {
+            "pieces": [{"id": p["id"], "side": p["side"], "kind": p["kind"],
+                        "node": p["node"], "safe_turns": p.get("safe_turns", 0),
+                        "dead": bool(p.get("dead", False))} for p in self.pieces],
+            "shots": dict(self.shots),
+            "turn": self.turn,
+        }
+
+    def _record_history(self, action, text, side=None):
+        """把一步有效动作追加进棋谱历史；action 保持可重放的最小结构。"""
+        self.history.append({
+            "ply": len(self.history) + 1,
+            "side": side or action.get("side") or self.turn,
+            "action": {k: action[k] for k in
+                       ("type", "from", "to", "kind", "side") if k in action},
+            "text": text,
+        })
+
     # ---------- 布阵 ----------
     def setup_place(self, kind, node):
         side = self.setup_side()
@@ -165,6 +188,7 @@ class GameState:
             self.phase = "play"
             self.turn = "white"
             self.add_log("双方布阵完成，白方先手。")
+            self._capture_initial_state()
         return True
 
     # ---------- 走法生成 ----------
@@ -396,6 +420,7 @@ class GameState:
         self.winner = "black" if side == "white" else "white"
         self.phase = "over"
         self.add_log(f"{SIDE_CN[side]}认输，{SIDE_CN[self.winner]}胜")
+        self._record_history({"type": "surrender", "side": side}, self.log[-1], side)
         return True, "认输"
 
     def end_by_draw(self):
@@ -407,6 +432,7 @@ class GameState:
         self.winner = "draw"
         self.phase = "over"
         self.add_log("双方同意和棋，平局")
+        self._record_history({"type": "draw", "side": "both"}, self.log[-1], "both")
         return True, "和棋"
 
     def _remove(self, piece):
@@ -443,6 +469,8 @@ class GameState:
 
         if t == "surrender":
             return self.end_by_surrender(self.turn)
+        if t == "draw":
+            return self.end_by_draw()
 
         side = self.turn
 
@@ -454,6 +482,7 @@ class GameState:
             if self.expired_safe_pieces(side):
                 return False, "安全区棋子已满5回合，必须先离开安全区（出口被堵请先移开挡路棋子）"
             self.add_log(f"{SIDE_CN[side]} 原地待命")
+            self._record_history({"type": "stay"}, self.log[-1], side)
             self._end_turn()
             return True, "待命"
 
@@ -471,6 +500,7 @@ class GameState:
             self.add_log(f"{SIDE_CN[side]} {PIECE_CN[kind]} 在 {node} 起飞")
             self._record_action({"type": "takeoff", "side": side, "from": node, "to": None,
                                  "kind": kind, "result": "takeoff", "victims": []})
+            self._record_history({"type": "takeoff", "from": node, "kind": kind}, self.log[-1], side)
             self._end_turn()
             return True, "起飞成功，下回合必须选择机场降落"
 
@@ -489,6 +519,8 @@ class GameState:
             self.add_log(f"{SIDE_CN[side]} {PIECE_CN[kind]} 降落于 {node}")
             self._record_action({"type": "land", "side": side, "from": origin, "to": node,
                                  "kind": kind, "result": "land", "victims": []})
+            self._record_history({"type": "land", "from": origin, "to": node, "kind": kind},
+                                 self.log[-1], side)
             self._end_turn()
             return True, "降落成功"
 
@@ -517,11 +549,13 @@ class GameState:
             self.shots[cid] -= 1
             names = "、".join(f"{SIDE_CN[q['side']]}{PIECE_CN[q['kind']]}" for q in killed) or "无"
             self.add_log(f"{SIDE_CN[side]} {cid} 炮台开火（剩 {self.shots[cid]} 炮）：阵亡 {names}")
+            fire_log = self.log[-1]
             if self.shots[cid] == 0:
                 self.add_log(f"{cid} 炮台 5 炮打完，棋子下回合必须下炮台")
             self._record_action({"type": "fire", "side": side, "from": cid, "to": cid,
                                  "kind": p["kind"], "result": "fire",
                                  "shots_left": self.shots[cid], "victims": victims})
+            self._record_history({"type": "fire", "from": cid, "kind": p["kind"]}, fire_log, side)
             self._end_turn()
             return True, "开炮完成"
 
@@ -575,11 +609,15 @@ class GameState:
                 self._record_action({"type": "move", "side": side, "from": src, "to": dst,
                                      "kind": kind, "result": "flag", "victims": victims,
                                      "self_died": False})
+                self._record_history({"type": "move", "from": src, "to": dst, "kind": kind},
+                                     self.log[-1], side)
                 return True, "拔旗获胜"
 
             self._record_action({"type": "move", "side": side, "from": src, "to": dst,
                                  "kind": kind, "result": typ, "victims": victims,
                                  "self_died": self_died})
+            self._record_history({"type": "move", "from": src, "to": dst, "kind": kind},
+                                 self.log[-1], side)
             self._end_turn()
             return True, "移动完成"
 
@@ -596,6 +634,12 @@ class GameState:
             "log": self.log[-60:],
             "action_seq": self.action_seq,
             "last_action": self.last_action,
+            "initial_state": self.initial_state,
+            "history": [
+                {"ply": h["ply"], "side": h["side"],
+                 "action": dict(h["action"]), "text": h["text"]}
+                for h in self.history
+            ],
         }
 
     @classmethod
@@ -612,4 +656,10 @@ class GameState:
         s.log = list(d.get("log", []))
         s.action_seq = d.get("action_seq", 0)
         s.last_action = d.get("last_action")
+        s.initial_state = d.get("initial_state")
+        s.history = [
+            {"ply": h.get("ply", i + 1), "side": h.get("side"),
+             "action": dict(h.get("action", {})), "text": h.get("text", "")}
+            for i, h in enumerate(d.get("history", []))
+        ]
         return s
