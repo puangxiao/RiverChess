@@ -341,12 +341,14 @@ def main():
     assert copied.last_action["to"] == "h5"
     print("last action metadata ok")
 
-    # 12. 新手交互教学：三档教程（概括 10 / 中等 18 / 详细 26）+ v1.2.0～v1.4.0 新变化（5）
+    # 12. 新手交互教学：三档教程（概括 10 / 中等 18 / 详细 26）+ v1.2.0～v1.4.1 新变化（5）
     import tutorial as tut
     from config import GRID_NODES as NODES
     assert tut.LEVEL_ORDER == ["summary", "medium", "detail", "whatsnew"]
     assert tut.TUTORIAL_TOTAL == 26
     assert [tut.LEVELS[k]["pages"] for k in tut.LEVEL_ORDER] == [10, 18, 26, 5]
+    wn_last = tut.LEVELS["whatsnew"]["steps"][-1]
+    assert any("F1" in s for s in wn_last.get("rules", [])), "v1.4.1 shortcut guide missing in tutorial"
     for level in tut.LEVEL_ORDER:
         steps = tut.get_steps(level)
         assert len(steps) == tut.LEVELS[level]["pages"]
@@ -505,6 +507,24 @@ def main():
     assert GameState.from_dict(req2.to_dict()).winner == "draw"
 
     import ai
+    # 13.1 新增 6 / 7 / 8 级 AI：难度 1~8，分别前瞻 10 / 15 / 50 步
+    assert sorted(ai.LEVEL_NAMES) == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert ai.LEVEL_CFG[6]["depth"] == 10 and ai.LEVEL_CFG[7]["depth"] == 15 and ai.LEVEL_CFG[8]["depth"] == 50
+    assert "10 步" in ai.LEVEL_DESC[6] and "15 步" in ai.LEVEL_DESC[7] and "50 步" in ai.LEVEL_DESC[8]
+    deep = GameState()
+    for p in deep.pieces:
+        p["node"] = "__tmp__"
+    deep.phase = "play"; deep.turn = "black"
+    def dput(side, kind, node):
+        cand = [p for p in deep.pieces if p["side"] == side and p["kind"] == kind and p["node"] == "__tmp__"]
+        cand[0]["node"] = node
+        return cand[0]
+    dput("white", "KING", "g7"); dput("black", "KING", "d8"); dput("black", "ROOK", "h7")
+    deep.pieces = [p for p in deep.pieces if p["node"] != "__tmp__"]
+    win_act = {"type": "move", "from": "h7", "to": "g7"}
+    assert ai.choose_action(deep, 6) == win_act
+    assert ai.choose_action(deep, 7) == win_act
+    assert ai.choose_action(deep, 8) == win_act
     # 构造黑方明显占优局面：只保留黑方车，白方只有王
     adv = GameState()
     for p in adv.pieces:
@@ -519,7 +539,11 @@ def main():
     adv.pieces = [p for p in adv.pieces if p["node"] != "__tmp__"]
     assert ai.decide_request("restart", adv, "black", 1)[0] is True
     assert ai.decide_request("restart", adv, "black", 5)[0] is False
+    assert ai.decide_request("restart", adv, "black", 7)[0] is False
+    assert ai.decide_request("restart", adv, "black", 8)[0] is False
     assert ai.decide_request("draw", adv, "black", 3)[0] is False
+    assert ai.decide_request("draw", adv, "black", 7)[0] is False
+    assert ai.decide_request("draw", adv, "black", 8)[0] is False
     # 黑方大劣时，高等级接受和棋/认输；1 级在极劣时拒绝接受认输
     # 重新构造：白方多后+车，黑方只有王
     bad = GameState()
@@ -535,9 +559,13 @@ def main():
     bad.pieces = [p for p in bad.pieces if p["node"] != "__tmp__"]
     assert ai.decide_request("restart", bad, "black", 5)[0] is True
     assert ai.decide_request("draw", bad, "black", 5)[0] is True
+    assert ai.decide_request("draw", bad, "black", 7)[0] is True
+    assert ai.decide_request("draw", bad, "black", 8)[0] is True
     assert ai.decide_request("surrender", bad, "black", 3)[0] is True
+    assert ai.decide_request("surrender", bad, "black", 7)[0] is True
+    assert ai.decide_request("surrender", bad, "black", 8)[0] is True
     assert ai.decide_request("surrender", bad, "black", 1)[0] is False
-    print("requests + AI consent policy ok")
+    print("requests + AI 1-8 consent policy ok")
 
     # 14. v1.4.0 棋谱记录：保存每一步、重建回放局面、文本导出与本地存档
     import tempfile, shutil
@@ -610,7 +638,7 @@ def main():
         else:
             os.environ["RIVERCHESS_RECORDS_DIR"] = old_dir
         shutil.rmtree(tmpdir, ignore_errors=True)
-    print("v1.4.0 record / replay / export ok")
+    print("v1.4.1 AI 1-8 deep lookahead (10/15/50) + keyboard guide + v1.4.0 record / replay / export ok")
 
     print("ALL ENGINE TESTS PASSED")
 

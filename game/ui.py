@@ -94,8 +94,8 @@ NET_GUIDE_STEPS = [
      "主机先建房间，客户端输入主机虚拟 IP（可带端口）。\n若连不上，用下方命令放行 50007 端口。"),
 ]
 
-# 电脑“思考”时长（秒）：3~5 级先展示思考状态再行动，等级越高思考越久
-AI_THINK_TIME = {1: 0.35, 2: 0.55, 3: 1.3, 4: 2.0, 5: 2.8}
+# 电脑“思考”时长（秒）：3~8 级先展示思考状态再行动，等级越高思考越久
+AI_THINK_TIME = {1: 0.35, 2: 0.55, 3: 1.3, 4: 2.0, 5: 2.8, 6: 3.0, 7: 3.5, 8: 4.0}
 
 # 对局请求（重开 / 求和 / 认输）均需对方同意
 REQUEST_CN = {"restart": "重开", "surrender": "认输", "draw": "求和"}
@@ -123,8 +123,8 @@ class App:
         self.net = None
         self.net_status = ""
         self.ai_next_time = 0.0
-        self.ai_thinking = False    # 电脑是否正处于“思考”阶段（3~5 级先思考再落子）
-        self.ai_level = 3           # 人机难度 1~5（开局前选择）
+        self.ai_thinking = False    # 电脑是否正处于“思考”阶段（3~8 级先思考再落子）
+        self.ai_level = 3           # 人机难度 1~8（开局前选择）
         self.awaiting = False
         self.pending_request = None  # 待处理的 重开/求和/认输 请求：{kind, from, outgoing}
         self.running = True
@@ -157,6 +157,11 @@ class App:
         self.replay_notice = ""
         self.replay_return = "records"
         self.replay_backup = None
+        # v1.4.1 全键盘操作与快捷键指引
+        self.show_shortcuts = False
+        self.shortcut_panel_rect = None
+        self.shortcut_close_rect = None
+        self.kb_cursor = None
 
     def _load_fonts(self):
         path = next((p for p in FONT_CANDIDATES if os.path.exists(p)), None)
@@ -449,16 +454,16 @@ class App:
     # ================= 菜单 =================
     def menu_items(self):
         return [
-            ("single", "单人模式（人机对战）", "执白先手，对战 1~5 级电脑；开局前可选难度"),
+            ("single", "单人模式（人机对战）", "执白先手，对战 1~8 级电脑；开局前可选难度"),
             ("hotseat", "双人模式（同一台电脑）", "白方先布阵，黑方后布阵，轮流落子"),
             ("host", "创建联机房间（主机 · 白方）", "同一 WiFi 可直接联机；不同 WiFi 请先安装免费组网工具"),
             ("join", "加入联机房间（客户端 · 黑方）", "输入主机 IP（可带 :50007）；不同 WiFi 请先用免费组网工具"),
-            ("tutorial", "新手教学（交互式）", "三档教程：概括 / 中等 / 详细 + v1.2.0～v1.4.0 新变化"),
+            ("tutorial", "新手教学（交互式）", "三档教程：概括 / 中等 / 详细 + v1.2.0～v1.4.1 新变化"),
             ("records", "棋谱复盘（回放 / 导出）", "自动保存每一步走法；打开可逐步回放、自动播放并导出棋谱"),
         ]
 
     def draw_menu(self):
-        """v1.4.0 主菜单：延续 v1.3.0 极简暖纸风格，加入棋谱复盘入口。"""
+        """v1.4.1 主菜单：延续极简暖纸风格，加入棋谱复盘与快捷键指引入口。"""
         self.screen.fill(C_BG)
         # 背景只保留两道极淡的“河岸”弧线，柔和页面上缘
         arc_layer = pygame.Surface((SW, SH), pygame.SRCALPHA)
@@ -497,8 +502,19 @@ class App:
                               [(ax, ay - 5), (ax + 5, ay), (ax, ay + 5)], 2)
             self.menu_buttons.append((r, key))
 
-        # 退出：低存在感的描边小胶囊
-        qr = pygame.Rect((SW - 148) // 2, y0 + len(items) * (bh + gap) + 5, 148, 38)
+        # 底部两个同风格小胶囊：快捷键指引 + 退出游戏
+        btn_y = y0 + len(items) * (bh + gap) + 5
+        guide_w, quit_w, btn_gap = 196, 148, 10
+        gx = (SW - guide_w - btn_gap - quit_w) // 2
+        gr = pygame.Rect(gx, btn_y, guide_w, 38)
+        hover = gr.collidepoint(self.mouse_pos)
+        pygame.draw.rect(self.screen, C_ACCENT_SOFT if hover else C_CARD, gr, border_radius=19)
+        pygame.draw.rect(self.screen, C_ACCENT if hover else C_LINE, gr, width=1, border_radius=19)
+        self.text("快捷键指引 · F1", self.f_small, C_ACCENT if hover else C_SUB,
+                  gr.centerx, gr.y + 7, center=True)
+        self.menu_buttons.append((gr, "shortcuts"))
+
+        qr = pygame.Rect(gx + guide_w + btn_gap, btn_y, quit_w, 38)
         hover = qr.collidepoint(self.mouse_pos)
         pygame.draw.rect(self.screen, (250, 241, 238) if hover else C_CARD, qr, border_radius=19)
         pygame.draw.rect(self.screen, C_TERRA if hover else C_LINE, qr, width=1, border_radius=19)
@@ -522,9 +538,116 @@ class App:
         tip_line2 = "兵可吃后和王  ·  拔旗 / 杀王获胜  ·  安全区每棋子终身最多停留 5 回合"
         self.text(tip_line1, self.f_tiny, C_SUB, SW // 2, tip_top + 15, center=True)
         self.text(tip_line2, self.f_tiny, C_SUB, SW // 2, tip_top + 39, center=True)
+        self.text("全键盘快捷键：按 F1 查看快捷键指引，主菜单 1–6 直达各入口",
+                  self.f_tiny, C_ACCENT, SW // 2, tip_top + 60, center=True)
 
         # 版本落款
-        self.text("v1.4.0  ·  棋谱记录与复盘，每一步都值得回看", self.f_tiny, (152, 150, 143), SW // 2, 794, center=True)
+        self.text("v1.4.1  ·  全键盘操作与快捷键指引", self.f_tiny, (152, 150, 143), SW // 2, 804, center=True)
+
+    # ================= v1.4.1 快捷键指引 =================
+    def shortcut_sections(self):
+        """主菜单快捷键指引的内容：左侧通用 / 列表，右侧棋盘 / 教学与复盘。"""
+        left = [
+            ("通用与主菜单", [
+                ("F1 / ?", "打开 / 关闭快捷键指引"),
+                ("Esc", "取消选中 / 返回上一页"),
+                ("1–6", "单人 / 双人 / 主机 / 加入 / 教学 / 棋谱"),
+                ("G", "打开免费组网工具指引"),
+                ("Q", "退出游戏（主菜单）"),
+            ]),
+            ("选择页与棋谱列表", [
+                ("1–8", "选择人机难度"),
+                ("1–4", "概括 / 中等 / 详细 / 新变化教程"),
+                ("1–6", "打开对应保存的棋谱"),
+                ("Esc / Backspace", "返回主菜单"),
+            ]),
+            ("组网指引与列表", [
+                ("D / O / C", "下载页 / 官网说明 / 复制防火墙命令"),
+                ("Esc / Backspace", "返回上一页"),
+            ]),
+        ]
+        right = [
+            ("棋盘操作（布阵 / 对弈 / 教学）", [
+                ("方向键", "移动棋盘光标"),
+                ("C", "对弈时轮流切换四座炮台"),
+                ("Tab / Shift+Tab", "布阵切兵种；对弈切棋子 / 合法落点"),
+                ("Enter / 空格", "放置、拿起、选中、落子"),
+                ("1–9 / Del", "布阵直接选兵种 / 撤下棋子"),
+                ("R / F", "布阵：随机布阵 / 完成布阵"),
+                ("F / T / S", "对弈：开炮 / 起飞 / 待命"),
+                ("R / D / U", "请求重开 / 求和 / 认输"),
+                ("Y / N", "同意 / 拒绝对方请求"),
+                ("E / V / B", "导出棋谱 / 复盘本局 / 返回菜单"),
+            ]),
+            ("交互式教学与棋谱复盘", [
+                ("N / PageDown", "下一步"),
+                ("P / PageUp", "上一步"),
+                ("R", "重做本步 / 重新播放"),
+                ("1–4 / A–D", "选择教学判断题选项"),
+                ("M / Esc", "返回主菜单 / 返回教程选择页"),
+                ("空格 / P", "复盘：播放 / 暂停"),
+                ("← / →", "复盘：上一步 / 下一步"),
+                ("Home / End", "复盘：回到开局 / 跳到终局"),
+                ("E / Esc", "复盘：导出棋谱 / 返回"),
+            ]),
+        ]
+        return left, right
+
+    def draw_shortcut_card(self, rect, title, rows):
+        self.card(rect, fill=C_PANEL, border=C_LINE, radius=14, shadow=False)
+        pygame.draw.rect(self.screen, C_ACCENT, (rect.x + 16, rect.y + 12, 3, 18), border_radius=2)
+        self.text(title, self.f_label, C_ACCENT, rect.x + 28, rect.y + 10)
+        y = rect.y + 38
+        for key_txt, desc in rows:
+            key_w = min(166, max(72, self.f_tiny.size(key_txt)[0] + 20))
+            kr = pygame.Rect(rect.x + 16, y, key_w, 22)
+            pygame.draw.rect(self.screen, C_ACCENT_SOFT, kr, border_radius=6)
+            self.text(self.fit_text(key_txt, self.f_tiny, key_w - 12), self.f_tiny, C_ACCENT,
+                      kr.centerx, kr.y + 4, center=True)
+            self.text(self.fit_text(desc, self.f_small, rect.w - key_w - 48), self.f_small, C_TEXT,
+                      rect.x + 16 + key_w + 10, y + 1)
+            y += 29
+
+    def shortcut_rects(self, left, right):
+        """计算指引卡片位置，返回 (panel_rect, close_rect, list[(rect,title,rows)])。"""
+        panel = pygame.Rect(64, 32, 1052, 796)
+        close_r = pygame.Rect(panel.right - 170, panel.y + 22, 130, 36)
+        cards = []
+        lx, lw = panel.x + 28, 486
+        rx, rw = panel.x + 540, panel.w - 568
+        ly = panel.y + 104
+        for title, rows in left:
+            h = 44 + len(rows) * 29
+            cards.append((pygame.Rect(lx, ly, lw, h), title, rows))
+            ly += h + 12
+        ry = panel.y + 104
+        for title, rows in right:
+            h = 44 + len(rows) * 29
+            cards.append((pygame.Rect(rx, ry, rw, h), title, rows))
+            ry += h + 12
+        return panel, close_r, cards
+
+    def draw_shortcuts(self):
+        """快捷键指引浮层：半透明遮罩 + 与主界面一致的暖纸卡片。"""
+        left, right = self.shortcut_sections()
+        panel, close_r, cards = self.shortcut_rects(left, right)
+        self.shortcut_panel_rect = panel
+        self.shortcut_close_rect = close_r
+        overlay = pygame.Surface((SW, SH), pygame.SRCALPHA)
+        overlay.fill((24, 34, 33, 152))
+        self.screen.blit(overlay, (0, 0))
+        self.card(panel, fill=C_CARD, border=C_ACCENT_LINE, radius=22, shadow=True, width=1)
+        self.draw_eyebrow("KEYBOARD SHORTCUTS  ·  FULL CONTROL", panel.y + 18)
+        self.text("快捷键指引", self.f_h1, C_TEXT, panel.x + 30, panel.y + 36)
+        self.text("所有页面与棋盘操作都能用键盘完成  ·  按 F1 / ? 或 Esc 关闭",
+                  self.f_small, C_SUB, panel.x + 30, panel.y + 76)
+        hover = close_r.collidepoint(self.mouse_pos)
+        self.draw_soft_button(close_r, "关闭 · Esc", font=self.f_small,
+                              tone="accent" if hover else "neutral")
+        for rect, title, rows in cards:
+            self.draw_shortcut_card(rect, title, rows)
+        self.text("提示：鼠标右键可取消选中；棋盘上的墨绿双环是键盘光标。",
+                  self.f_tiny, C_SUB, SW // 2, panel.bottom - 28, center=True)
 
     # ================= 免费组网工具指引 =================
     def open_url(self, url):
@@ -650,36 +773,37 @@ class App:
                   self.f_tiny, C_SUB, SW // 2, 754, center=True)
 
     def draw_difficulty(self):
-        """人机对战难度选择界面（1~5 级），延续主菜单的线条与留白。"""
+        """人机对战难度选择界面（1~8 级），延续主菜单的线条与留白。"""
         self.screen.fill(C_BG)
-        self.draw_eyebrow("AI OPPONENT  ·  LEVEL 1–5", 30)
-        self.text("选择人机难度", self.f_title, C_TEXT, SW // 2, 52, center=True)
+        self.draw_eyebrow("AI OPPONENT  ·  LEVEL 1–8", 18)
+        self.text("选择人机难度", self.f_title, C_TEXT, SW // 2, 34, center=True)
         self.text("您执白方先手，电脑执黑方  ·  难度越高，算得越深、失误越少",
-                  self.f_body, C_SUB, SW // 2, 114, center=True)
+                  self.f_body, C_SUB, SW // 2, 96, center=True)
         self.menu_buttons = []
-        bw, bh, gap = 740, 76, 10
+        bw, bh, gap = 740, 68, 8
         x0 = (SW - bw) // 2
-        y0 = 154
+        y0 = 134
         tier_colors = {
             1: (104, 142, 116), 2: (82, 132, 140), 3: (35, 84, 78),
             4: (166, 124, 74), 5: (172, 82, 66),
+            6: (122, 88, 132), 7: (156, 116, 48), 8: (78, 92, 112),
         }
-        for lv in range(1, 6):
+        for lv in range(1, 9):
             r = pygame.Rect(x0, y0 + (lv - 1) * (bh + gap), bw, bh)
             hover = r.collidepoint(self.mouse_pos)
             edge = tier_colors[lv]
             self.card(r, fill=C_CARD, border=edge if hover else C_LINE,
                       radius=14, shadow=hover, width=1)
             if hover:
-                pygame.draw.rect(self.screen, edge, (r.x, r.y + 18, 3, bh - 36), border_radius=2)
+                pygame.draw.rect(self.screen, edge, (r.x, r.y + 16, 3, bh - 32), border_radius=2)
             # 左侧等级：柔和色块 + 数字，不再使用高饱和大圆
-            badge = pygame.Rect(r.x + 20, r.centery - 18, 36, 36)
+            badge = pygame.Rect(r.x + 20, r.centery - 16, 32, 32)
             tint = tuple(int(255 * 0.84 + c * 0.16) for c in edge)
-            pygame.draw.rect(self.screen, tint, badge, border_radius=10)
+            pygame.draw.rect(self.screen, tint, badge, border_radius=9)
             num = self.f_h2.render(str(lv), True, edge)
             self.screen.blit(num, num.get_rect(center=badge.center))
-            self.text(ai_mod.LEVEL_NAMES[lv], self.f_h2, edge if hover else C_TEXT, r.x + 72, r.y + 10)
-            self.text(ai_mod.LEVEL_DESC[lv], self.f_small, C_SUB, r.x + 73, r.y + 42)
+            self.text(ai_mod.LEVEL_NAMES[lv], self.f_h2, edge if hover else C_TEXT, r.x + 68, r.y + 7)
+            self.text(ai_mod.LEVEL_DESC[lv], self.f_small, C_SUB, r.x + 69, r.y + 37)
             if lv == self.ai_level:
                 pill = pygame.Rect(r.right - 106, r.centery - 13, 82, 26)
                 self.draw_pill(pill, "上次选择", self.f_tiny, C_ACCENT_SOFT, C_ACCENT)
@@ -689,7 +813,7 @@ class App:
                 pygame.draw.line(self.screen, col, (ax - 4, ay), (ax + 4, ay), 2)
                 pygame.draw.lines(self.screen, col, False, [(ax, ay - 4), (ax + 4, ay), (ax, ay + 4)], 2)
             self.menu_buttons.append((r, f"level_{lv}"))
-        br = pygame.Rect((SW - 168) // 2, y0 + 5 * (bh + gap) + 14, 168, 42)
+        br = pygame.Rect((SW - 168) // 2, y0 + 8 * (bh + gap) + 10, 168, 42)
         self.draw_soft_button(br, "返回主菜单", font=self.f_small, tone="neutral")
         self.menu_buttons.append((br, "back_menu"))
 
@@ -709,6 +833,8 @@ class App:
         self.effects = []
         self.ai_thinking = False
         self.awaiting = False
+        self.pending_request = None
+        self.kb_cursor = None
         self.tut_finished = False
         self.scene = "tutorial_select"
         self.message = ""
@@ -753,6 +879,7 @@ class App:
         self.ai_next_time = 0.0
         self.tut_feedback = "先读懂「规则精讲」，再在棋盘上亲手验证或在右侧做出判断。"
         self.tut_feedback_kind = "idle"
+        self.kb_cursor = None
         self.scene = "tutorial"
 
     def tutorial_back_to_menu(self):
@@ -788,6 +915,7 @@ class App:
             self.tut_finished = True
             self.selected = None
             self.dests = {}
+            self.kb_cursor = None
             self.tut_feedback = ""
             return
         self.tut_index += 1
@@ -903,12 +1031,12 @@ class App:
         return True
 
     def draw_tutorial_select(self):
-        """新手教学选择：概括性 / 中等 / 详细 + v1.2.0～v1.4.0 新变化专栏。"""
+        """新手教学选择：概括性 / 中等 / 详细 + v1.2.0～v1.4.1 新变化专栏。"""
         self.screen.fill(C_BG)
         self.menu_buttons = []
         self.draw_eyebrow("INTERACTIVE TUTORIAL  ·  LEARN BY DOING", 26)
         self.text("新手教学 · 选择教程", self.f_title, C_TEXT, SW // 2, 48, center=True)
-        self.text("三档从零讲起：概括 / 中等 / 详细  ·  另设「v1.2.0～v1.4.0 的新变化」专栏",
+        self.text("三档从零讲起：概括 / 中等 / 详细  ·  另设「v1.2.0～v1.4.1 的新变化」专栏",
                   self.f_body, C_SUB, SW // 2, 104, center=True)
         bw, bh, gap = 780, 114, 10
         x0 = (SW - bw) // 2
@@ -1151,6 +1279,7 @@ class App:
             "回合待命；重开 / 求和 / 认输均需对方同意",
             "拔旗或杀王获胜；联机：同 WiFi 直连或组网",
             "v1.4.0 新增棋谱记录、复盘与导出",
+            "v1.4.1 全键盘操作，按 F1 打开快捷键指引",
         ]
         box_h = 16 + len(learned) * 28 + 8
         box = pygame.Rect(x, y, w, box_h)
@@ -1362,7 +1491,7 @@ class App:
             self.text("还没有保存的棋谱", self.f_h2, C_TEXT, card.centerx, card.y + 96, center=True)
             self.text("完成一局对战后会自动保存；对局结束时也可点「复盘本局」立即回看。",
                       self.f_small, C_SUB, card.centerx, card.y + 136, center=True)
-            self.text("当前版本 v1.4.0 · 棋谱保存每一步走法，可逐步回放与导出",
+            self.text("当前版本 v1.4.1 · 全键盘操作与主菜单快捷键指引",
                       self.f_tiny, (152, 150, 143), card.centerx, card.y + 174, center=True)
         else:
             shown = rows[:6]
@@ -1530,6 +1659,7 @@ class App:
         self.last_seen_seq = 0
         self.record_saved = False
         self.record_save_path = ""
+        self.kb_cursor = None
         if mode == "single":
             self.local_side = "white"
         elif mode == "hotseat":
@@ -1560,6 +1690,7 @@ class App:
         self.last_seen_seq = 0
         self.record_saved = False
         self.record_save_path = ""
+        self.kb_cursor = None
 
     def restart_game(self):
         """再来一局：单机/双人直接重开；联机通过同一连接由主机重置并同步。"""
@@ -1793,51 +1924,434 @@ class App:
                                    decline_msg=f"{responder}拒绝了{REQUEST_CN[kind]}请求，对局继续。",
                                    broadcast=True)
 
+    # ================= v1.4.1 全键盘操作 =================
+    def _digit(self, key):
+        if pygame.K_1 <= key <= pygame.K_9:
+            return key - pygame.K_0
+        if pygame.K_KP1 <= key <= pygame.K_KP9:
+            return key - pygame.K_KP0
+        return None
+
+    def _toggle_shortcuts(self):
+        self.show_shortcuts = not self.show_shortcuts
+
+    def ensure_board_cursor(self):
+        """键盘光标若尚未初始化，落在当前行动方的己方半区中心附近。"""
+        valid = set(GRID_INDEX.keys()) | set(CANNON_BY_ID.keys())
+        if self.kb_cursor in valid:
+            return self.kb_cursor
+        side = None
+        if self.state is not None:
+            side = self.setup_side_now() or self.state.turn
+        self.kb_cursor = "c6" if side == "black" else "h6"
+        return self.kb_cursor
+
+    def _move_board_cursor(self, key):
+        if self.state is None:
+            return
+        node = self.ensure_board_cursor()
+        if node in CANNON_BY_ID:
+            cx, cy = node_xy(node)
+            best = None
+            for n in GRID_INDEX:
+                nx, ny = node_xy(n)
+                d = (nx - cx) ** 2 + (ny - cy) ** 2
+                if best is None or d < best[0]:
+                    best = (d, n)
+            node = best[1]
+        ci, ri = GRID_INDEX[node]
+        if key == pygame.K_LEFT:
+            ci = max(0, ci - 1)
+        elif key == pygame.K_RIGHT:
+            ci = min(len(COLS) - 1, ci + 1)
+        elif key == pygame.K_UP:
+            ri = min(len(ROWS) - 1, ri + 1)
+        elif key == pygame.K_DOWN:
+            ri = max(0, ri - 1)
+        else:
+            return
+        self.kb_cursor = f"{COLS[ci]}{ROWS[ri]}"
+
+    def _cycle_cannons(self):
+        ids = [c["id"] for c in CANNONS]
+        if self.kb_cursor in ids:
+            idx = (ids.index(self.kb_cursor) + 1) % len(ids)
+        else:
+            idx = 0
+        self.kb_cursor = ids[idx]
+
+    def _cycle_setup_kind(self, back=False):
+        st = self.state
+        if st is None:
+            return
+        side = self.setup_side_now()
+        rem = st.remaining_kinds(side) if side else {}
+        kinds = [k for k in PIECE_COUNT if rem.get(k, 0) > 0] or list(PIECE_COUNT)
+        if self.setup_kind in kinds:
+            idx = kinds.index(self.setup_kind)
+        else:
+            idx = 0 if not back else len(kinds) - 1
+        if self.setup_kind in kinds:
+            idx = (idx - 1 if back else idx + 1) % len(kinds)
+        self.setup_kind = kinds[idx]
+        self.message = f"当前兵种：{PIECE_CN[self.setup_kind]}（剩余 {rem.get(self.setup_kind, 0)}）"
+
+    def _cycle_tab(self, back=False):
+        """Tab：布阵切兵种；对弈切己方棋子 / 合法落点 / 可降落机场。"""
+        st = self.state
+        if st is None:
+            return
+        if st.phase in ("setup_white", "setup_black"):
+            self._cycle_setup_kind(back)
+            return
+        if st.phase != "play":
+            return
+        if not self.can_control(st.turn):
+            return
+        air = st.airborne_piece(st.turn)
+        if air is not None:
+            choices = sorted(st.legal_landings(), key=lambda n: (node_xy(n)[1], node_xy(n)[0]))
+            if not choices:
+                return
+            idx = choices.index(self.kb_cursor) if self.kb_cursor in choices else (-1 if not back else 0)
+            self.kb_cursor = choices[(idx - 1 if back else idx + 1) % len(choices)]
+            return
+        if self.selected is not None and self.dests:
+            choices = sorted(self.dests.keys(), key=lambda n: (node_xy(n)[1], node_xy(n)[0]))
+            idx = choices.index(self.kb_cursor) if self.kb_cursor in choices else (-1 if not back else 0)
+            self.kb_cursor = choices[(idx - 1 if back else idx + 1) % len(choices)]
+            return
+        forced = st.forced_dismount(st.turn)
+        if forced is not None:
+            nodes = [forced]
+        else:
+            urgent = st.must_exit_safe_now(st.turn)
+            if urgent:
+                nodes = [q["node"] for q in urgent]
+            else:
+                nodes = [p["node"] for p in st.pieces
+                         if p.get("node") and not p.get("dead") and p["side"] == st.turn
+                         and p["kind"] in MOVABLE]
+        if not nodes:
+            return
+        nodes = sorted(set(nodes), key=lambda n: (node_xy(n)[1], node_xy(n)[0]))
+        cur = self.kb_cursor if self.kb_cursor in nodes else None
+        if cur is None:
+            self.ensure_board_cursor()
+            cx, cy = node_xy(self.kb_cursor)
+            idx = min(range(len(nodes)), key=lambda i: (node_xy(nodes[i])[0] - cx) ** 2 + (node_xy(nodes[i])[1] - cy) ** 2)
+            if back:
+                idx = (idx - 1) % len(nodes)
+        else:
+            idx = (nodes.index(cur) - 1 if back else nodes.index(cur) + 1) % len(nodes)
+        target = nodes[idx]
+        self.kb_cursor = target
+        self.click_play(node_xy(target))
+
+    def _kb_enter(self):
+        st = self.state
+        if st is None or self.scene not in ("game", "tutorial"):
+            return
+        node = self.ensure_board_cursor()
+        pos = node_xy(node)
+        if self.scene == "tutorial":
+            if self.tut_finished or self.tut_done or st.phase != "play":
+                return
+            step = self.tutorial_step()
+            if step.get("kind") == "quiz":
+                return
+            stage = tutorial_mod.stage_at(step, self.tut_stage)
+            expected = stage.get("expect") or (None, None, None)
+            clicked = self.hit_node(pos)
+            if expected[0] == "find":
+                self.tutorial_after_click(clicked)
+                return
+            self.click_play(pos)
+            self.tutorial_after_click(clicked)
+            return
+        if self.pending_request is not None:
+            return
+        if st.phase in ("setup_white", "setup_black"):
+            self.click_setup(pos)
+        elif st.phase == "play":
+            self.click_play(pos)
+
+    def _kb_fire(self):
+        st = self.state
+        if st is None or st.phase != "play" or self.pending_request is not None:
+            return
+        if not self.can_control(st.turn):
+            return
+        node = self.kb_cursor
+        if self.selected in CANNON_BY_ID and st.can_fire(self.selected):
+            self.on_button("fire")
+            return
+        if node in CANNON_BY_ID and st.can_fire(node):
+            self.selected = node
+            self.dests = st.legal_dests(node)
+            self.on_button("fire")
+            return
+        self.message = "请先用方向键 / C 选到己方炮台棋子，再按 F 开炮。"
+
+    def _kb_takeoff(self):
+        st = self.state
+        if st is None or st.phase != "play" or self.pending_request is not None:
+            return
+        if not self.can_control(st.turn):
+            return
+        node = self.kb_cursor
+        if self.selected and st.can_takeoff(self.selected):
+            self.on_button("takeoff")
+            return
+        if node and st.can_takeoff(node):
+            self.selected = node
+            self.dests = st.legal_dests(node)
+            self.on_button("takeoff")
+            return
+        self.message = "请先选中停在己方机场的棋子（王不能乘机），再按 T 起飞。"
+
+    def _kb_stay(self):
+        st = self.state
+        if st is None or st.phase != "play" or self.pending_request is not None:
+            return
+        if not self.can_control(st.turn):
+            return
+        self.on_button("stay")
+
+    def on_key_menu(self, key, mod):
+        items = self.menu_items()
+        d = self._digit(key)
+        if d and 1 <= d <= len(items):
+            self.menu_click(items[d - 1][0])
+        elif key == pygame.K_g:
+            self.menu_click("net_guide")
+        elif key == pygame.K_q:
+            self.menu_click("quit")
+
+    def on_key_difficulty(self, key, mod):
+        d = self._digit(key)
+        if d and 1 <= d <= 8:
+            self.menu_click(f"level_{d}")
+        elif key == pygame.K_ESCAPE:
+            self.scene = "menu"
+
+    def on_key_tutorial_select(self, key, mod):
+        d = self._digit(key)
+        if d and 1 <= d <= len(tutorial_mod.LEVEL_ORDER):
+            self.menu_click(f"tut_level_{tutorial_mod.LEVEL_ORDER[d - 1]}")
+        elif key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.scene = "menu"
+
+    def on_key_netguide(self, key, mod):
+        if key == pygame.K_d:
+            self.open_url(NET_DOWNLOAD_URL)
+        elif key == pygame.K_o:
+            self.open_url(NET_TUTORIAL_URL)
+        elif key == pygame.K_c:
+            self.copy_fw_command()
+        elif key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.leave_net_guide()
+
+    def on_key_records(self, key, mod):
+        d = self._digit(key)
+        if d and 1 <= d <= len(self.record_rows):
+            self.menu_click(f"rec_open_{d - 1}")
+        elif key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.scene = "menu"
+
+    def on_key_replay(self, key, mod):
+        if key in (pygame.K_ESCAPE, pygame.K_BACKSPACE):
+            self.leave_replay()
+        elif key in (pygame.K_SPACE, pygame.K_p):
+            self.toggle_replay()
+        elif key in (pygame.K_LEFT, pygame.K_a):
+            self.replay_playing = False
+            self.set_replay_index(self.replay_index - 1)
+        elif key in (pygame.K_RIGHT, pygame.K_d):
+            self.replay_playing = False
+            self.set_replay_index(self.replay_index + 1)
+        elif key == pygame.K_HOME:
+            self.replay_playing = False
+            self.set_replay_index(0)
+        elif key == pygame.K_END:
+            self.replay_playing = False
+            self.set_replay_index(len(self.replay_states) - 1)
+        elif key == pygame.K_r:
+            self.replay_playing = False
+            self.set_replay_index(0, animate=False)
+            self.toggle_replay()
+        elif key == pygame.K_e:
+            self.export_replay_record()
+
+    def on_key_tutorial(self, key, mod):
+        if key == pygame.K_ESCAPE:
+            self.open_tutorial_select()
+            return
+        if key == pygame.K_m:
+            self.tutorial_back_to_menu()
+            return
+        if key in (pygame.K_n, pygame.K_PAGEDOWN):
+            self.tutorial_next()
+            return
+        if key in (pygame.K_p, pygame.K_PAGEUP):
+            self.tutorial_prev()
+            return
+        if key == pygame.K_r:
+            self.tutorial_restart_step()
+            return
+        if self.tut_finished or self.state is None:
+            return
+        step = self.tutorial_step()
+        if step.get("kind") == "quiz":
+            options = step.get("options", [])
+            idx = None
+            d = self._digit(key)
+            if d and 1 <= d <= len(options):
+                idx = d - 1
+            elif pygame.K_a <= key <= pygame.K_d:
+                cand = key - pygame.K_a
+                if 0 <= cand < len(options):
+                    idx = cand
+            if idx is not None:
+                self.tutorial_answer(idx)
+            return
+        if key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
+            self._move_board_cursor(key)
+        elif key == pygame.K_TAB:
+            self._cycle_tab(bool(mod & pygame.KMOD_SHIFT))
+        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            self._kb_enter()
+        elif key == pygame.K_f:
+            self._kb_fire()
+        elif key == pygame.K_t:
+            self._kb_takeoff()
+        elif key == pygame.K_s:
+            self._kb_stay()
+
+    def on_key_game(self, key, mod):
+        st = self.state
+        if st is None:
+            return
+        phase = st.phase
+        is_setup = phase in ("setup_white", "setup_black")
+        if key in (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT):
+            self._move_board_cursor(key)
+            return
+        if is_setup:
+            d = self._digit(key)
+            if d and 1 <= d <= len(PIECE_COUNT):
+                self.setup_kind = list(PIECE_COUNT.keys())[d - 1]
+                side = self.setup_side_now()
+                rem = st.remaining_kinds(side).get(self.setup_kind, 0) if side else 0
+                self.message = f"当前兵种：{PIECE_CN[self.setup_kind]}（剩余 {rem}）"
+                return
+            if key == pygame.K_TAB:
+                self._cycle_tab(bool(mod & pygame.KMOD_SHIFT))
+            elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+                self._kb_enter()
+            elif key in (pygame.K_DELETE, pygame.K_BACKSPACE):
+                node = self.ensure_board_cursor()
+                side = self.setup_side_now()
+                p = st.piece_at(node) if node in GRID_INDEX else None
+                if side and p is not None and p["side"] == side and self.can_control(side):
+                    self.do_action({"type": "unplace", "node": node})
+            elif key == pygame.K_r:
+                self.random_setup()
+            elif key == pygame.K_f:
+                self.on_button("setup_done")
+            elif key == pygame.K_g:
+                self.open_net_guide(True)
+            elif key in (pygame.K_b, pygame.K_ESCAPE):
+                self.back_to_menu()
+            return
+        if phase == "over":
+            if key in (pygame.K_r, pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.restart_game()
+            elif key == pygame.K_v:
+                self.start_replay_current()
+            elif key == pygame.K_e:
+                self.export_current_record()
+            elif key == pygame.K_g:
+                self.open_net_guide(True)
+            elif key in (pygame.K_b, pygame.K_ESCAPE):
+                self.back_to_menu()
+            return
+        if phase != "play":
+            return
+        if self.pending_request is not None:
+            pr = self.pending_request
+            if not pr.get("outgoing"):
+                if key == pygame.K_y:
+                    self.answer_request(True)
+                elif key == pygame.K_n:
+                    self.answer_request(False)
+            return
+        if key == pygame.K_c:
+            self._cycle_cannons()
+        elif key == pygame.K_TAB:
+            self._cycle_tab(bool(mod & pygame.KMOD_SHIFT))
+        elif key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
+            self._kb_enter()
+        elif key == pygame.K_f:
+            self._kb_fire()
+        elif key == pygame.K_t:
+            self._kb_takeoff()
+        elif key == pygame.K_s:
+            self._kb_stay()
+        elif key == pygame.K_r:
+            if self.can_control(st.turn):
+                self.request_match_action("restart")
+        elif key == pygame.K_d:
+            if self.can_control(st.turn):
+                self.request_match_action("draw")
+        elif key == pygame.K_u:
+            if self.can_control(st.turn):
+                self.request_match_action("surrender")
+        elif key == pygame.K_g:
+            self.open_net_guide(True)
+        elif key == pygame.K_b:
+            self.back_to_menu()
+        elif key == pygame.K_ESCAPE:
+            if self.selected is not None or self.dests:
+                self.selected = None
+                self.dests = {}
+            else:
+                self.back_to_menu()
+
     # ================= 事件 =================
     def on_event(self, ev):
-        if ev.type == pygame.KEYDOWN and self.scene == "replay":
-            if ev.key == pygame.K_ESCAPE:
-                self.leave_replay()
+        if ev.type == pygame.KEYDOWN:
+            key, mod = ev.key, getattr(ev, "mod", 0)
+            if self.show_shortcuts:
+                if key in (pygame.K_F1, pygame.K_ESCAPE, pygame.K_RETURN,
+                           pygame.K_KP_ENTER, pygame.K_SPACE, pygame.K_SLASH):
+                    self.show_shortcuts = False
                 return
-            if ev.key == pygame.K_SPACE:
-                self.toggle_replay()
+            if key == pygame.K_F1 or key == pygame.K_SLASH:
+                self._toggle_shortcuts()
                 return
-            if ev.key in (pygame.K_LEFT, pygame.K_a):
-                self.replay_playing = False
-                self.set_replay_index(self.replay_index - 1)
-                return
-            if ev.key in (pygame.K_RIGHT, pygame.K_d):
-                self.replay_playing = False
-                self.set_replay_index(self.replay_index + 1)
-                return
-            if ev.key == pygame.K_HOME:
-                self.replay_playing = False
-                self.set_replay_index(0)
-                return
-            if ev.key == pygame.K_END:
-                self.replay_playing = False
-                self.set_replay_index(len(self.replay_states) - 1)
-                return
-        if ev.type == pygame.KEYDOWN and ev.key == pygame.K_ESCAPE:
-            if self.scene == "difficulty":
-                self.scene = "menu"
-                return
-            if self.scene == "records":
-                self.scene = "menu"
-                return
-            if self.scene == "netguide":
-                self.leave_net_guide()
-                return
-            if self.scene == "tutorial_select":
-                self.scene = "menu"
-                return
-            if self.scene == "tutorial":
-                self.open_tutorial_select()
-                return
-            if self.scene == "game" and self.state is not None and self.state.phase in ("setup_white", "setup_black"):
-                self.back_to_menu()
-                return
+            if self.scene == "replay":
+                self.on_key_replay(key, mod)
+            elif self.scene == "menu":
+                self.on_key_menu(key, mod)
+            elif self.scene == "difficulty":
+                self.on_key_difficulty(key, mod)
+            elif self.scene == "tutorial_select":
+                self.on_key_tutorial_select(key, mod)
+            elif self.scene == "netguide":
+                self.on_key_netguide(key, mod)
+            elif self.scene == "records":
+                self.on_key_records(key, mod)
+            elif self.scene == "tutorial":
+                self.on_key_tutorial(key, mod)
+            else:
+                self.on_key_game(key, mod)
+            return
         if ev.type == pygame.MOUSEBUTTONDOWN:
+            if self.show_shortcuts:
+                if ev.button == 1:
+                    self.on_click(self.to_logical(ev.pos))
+                return
             if ev.button == 1:
                 self.on_click(self.to_logical(ev.pos))
             elif ev.button == 3:
@@ -1854,9 +2368,16 @@ class App:
         self.state = None
         self.pending_request = None
         self.awaiting = False
+        self.kb_cursor = None
         self.scene = "menu"
 
     def on_click(self, pos):
+        if self.show_shortcuts:
+            if self.shortcut_close_rect and self.shortcut_close_rect.collidepoint(pos):
+                self.show_shortcuts = False
+            elif self.shortcut_panel_rect and not self.shortcut_panel_rect.collidepoint(pos):
+                self.show_shortcuts = False
+            return
         if self.scene in ("menu", "difficulty", "netguide", "tutorial_select", "records"):
             for r, key in self.menu_buttons:
                 if r.collidepoint(pos):
@@ -1912,6 +2433,8 @@ class App:
             self.scene = "menu"
         elif key == "net_guide":
             self.open_net_guide(True)
+        elif key == "shortcuts":
+            self.show_shortcuts = True
         elif key == "tutorial":
             self.open_tutorial_select()
         elif key == "records":
@@ -1948,7 +2471,7 @@ class App:
                 lv = int(key.split("_")[1])
             except Exception:
                 return
-            if 1 <= lv <= 5:
+            if 1 <= lv <= 8:
                 self.ai_level = lv
                 self.new_game("single")
         elif key == "hotseat":
@@ -1981,6 +2504,7 @@ class App:
             self.record_saved = False
             self.record_save_path = ""
             self.net_status = "已连接主机，同步中…"
+            self.kb_cursor = None
             self.scene = "game"
 
     def ask_ip(self):
@@ -2374,6 +2898,8 @@ class App:
             self.draw_replay()
         else:
             self.draw_game()
+        if self.show_shortcuts:
+            self.draw_shortcuts()
 
     def draw_game(self):
         self.screen.fill(C_BG)
@@ -2536,26 +3062,34 @@ class App:
             cx, cy = node_xy(self.selected)
             pygame.draw.circle(s, (224, 164, 62), (cx, cy), 28, 3)
 
+        # v1.4.1 键盘光标：墨绿双环，与金色选中圈区分
+        if self.kb_cursor in self.gamestate_nodes_ok(st) and self.scene in ("game", "tutorial"):
+            cx, cy = node_xy(self.kb_cursor)
+            pulse = (math.sin(time.time() * 4.6) + 1.0) / 2.0
+            radius = int(31 + 2 * pulse)
+            pygame.draw.circle(s, C_ACCENT, (cx, cy), radius, 2)
+            pygame.draw.circle(s, C_ACCENT_LINE, (cx, cy), radius - 4, 1)
+
         # 吃子 / 开炮 / 飞机起降动效（覆盖在棋子上层的短暂提示）
         self.draw_effects()
 
         # 底部提示
         if self.scene == "tutorial":
             if self.tut_finished:
-                tip = "教学完成：右侧可再学一遍、回上一步或返回主菜单；也可按 Esc 重新选择教程。"
+                tip = "教学完成：可再学一遍、回上一步或回主菜单；N 下一步 · P 上一步 · Esc 重选教程"
             else:
                 tut_step = self.tutorial_step()
                 goal = tutorial_mod.goal_text(tut_step, self.tut_stage)
                 if goal:
-                    tip = "教学操作：" + goal + "\n右键取消选中；金色光圈会指出当前应点的位置。"
+                    tip = "教学操作：" + goal + "\n方向键移光标 · Enter 选中/落子 · Tab 切棋子/落点 · N 下一步 · F1 全部快捷键"
                 else:
-                    tip = "教学提示：读完右侧「规则精讲」后，在右侧选择正确答案。\n右键取消选中；选错会给出原因，可重新选择。"
+                    tip = "教学提示：读完右侧「规则精讲」后，按 1–4 或 A–D 选择正确答案。\nN 下一步 · P 上一步 · R 重做本步 · F1 查看全部快捷键"
         elif self.scene == "replay":
-            tip = "棋谱回放：金色标记为当前步的最后落点；用右侧「上一步 / 播放 / 下一步」回看整局。\n回放模式只读棋谱，不会改动原对局；可点击右侧走法列表跳到任意一步。"
+            tip = "棋谱回放：空格播放/暂停 · ←/→ 单步 · Home/End 开局/终局 · E 导出 · Esc 返回。\n回放模式只读棋谱，不会改动原对局；可点击右侧走法列表跳到任意一步。"
         elif st.phase in ("setup_white", "setup_black"):
-            tip = "布阵：先选兵种，再点己方半区空格摆放；点已摆放的己方棋子可收回。\n不能放在大本营 / 营 / 机场（这些是安全区与机场设施）。"
+            tip = "布阵：方向键移光标 · Tab/1–9 选兵种 · Enter 放置/拿起 · Del 撤下。\nR 随机布阵 · F 完成布阵 · Esc 返回主菜单 · F1 查看全部快捷键。"
         else:
-            tip = "左键选子 → 点圈落子（绿=移动 · 红=吃子 · 橙=同归于尽 · 紫=拔旗 · 蓝=上下炮台）\n金圈=上一步 · 右键取消选中"
+            tip = "左键选子 → 点圈落子（绿=移动 · 红=吃子 · 橙=同归于尽 · 紫=拔旗 · 蓝=上下炮台）\n键盘：方向键光标 · Tab 棋子/落点 · Enter 选中/落子 · S 待命 · F 开炮 · F1 全部快捷键"
         self.draw_wrapped(tip, self.f_small, C_SUB, 44, 748, 616, 23)
 
         # 结束横幅（复盘模式不遮挡棋盘，结果已显示在右侧）

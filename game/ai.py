@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """河岸风云 · 电脑 AI（布阵 + 前瞻搜索）
 
-难度 1~5 级（每一级都会计算对手的应手）：
+难度 1~8 级（每一级都会计算对手的应手）：
   1 新手：看一步反击，但判断噪声大、偶尔走软着
   2 初级：看对手最佳一步应手，会吃子并避开明显送子
   3 中级：向前算两步，会权衡交换、炮台火力与机场奇袭
   4 高级：向前算三步，能发现对手的连续威胁与反击
   5 大师：向前算四步，统筹王旗安全、子力交换、炮台与机场
+  6 宗师：深度前瞻 10 步，沿主变化预判双方连续应手与战术陷阱
+  7 传奇：深度前瞻 15 步，统筹全局攻防、王旗安全与炮机联动
+  8 棋圣：深度前瞻 50 步，长线推演中后盘转换与终盘杀势
 """
 import itertools
 import random
@@ -27,6 +30,9 @@ LEVEL_NAMES = {
     3: "3 级 · 中级",
     4: "4 级 · 高级",
     5: "5 级 · 大师",
+    6: "6 级 · 宗师",
+    7: "7 级 · 传奇",
+    8: "8 级 · 棋圣",
 }
 LEVEL_DESC = {
     1: "会看对手一步反击，但判断较粗、偶尔走软着，适合新手",
@@ -34,15 +40,23 @@ LEVEL_DESC = {
     3: "提前算两步，会权衡交换，并主动使用炮台与飞机",
     4: "提前算三步，善于利用炮台火力和飞机奇袭",
     5: "深度前瞻四步，统筹王旗安全、子力交换、炮台与机场",
+    6: "提前前瞻 10 步，预判双方连续应手与战术陷阱",
+    7: "提前前瞻 15 步，统筹全局、算尽王旗攻防与炮机联动",
+    8: "提前前瞻 50 步，长线推演中后盘转换与终盘杀势",
 }
 
 # 每一级都带前瞻：depth 为根节点之后继续搜索的层数；width 为候选宽度
+# 6~8 级使用“深层主变化前瞻”：对根节点每个高分候选，按双方最佳应手向前推演
+# depth 层（用快速候选评分降低每层开销），从而在可接受时间内真正走完 10 / 15 / 50 步。
 LEVEL_CFG = {
     1: {"depth": 1, "width": 8,  "reply_width": 4, "noise": 28.0, "blunder": 0.32, "budget": 0.18},
     2: {"depth": 1, "width": 12, "reply_width": 5, "noise": 10.0, "blunder": 0.10, "budget": 0.22},
     3: {"depth": 2, "width": 14, "reply_width": 6, "noise": 3.0,  "blunder": 0.0,  "budget": 0.32},
     4: {"depth": 3, "width": 16, "reply_width": 6, "noise": 0.0,  "blunder": 0.0,  "budget": 0.48},
     5: {"depth": 4, "width": 18, "reply_width": 7, "noise": 0.0,  "blunder": 0.0,  "budget": 0.70},
+    6: {"depth": 10, "width": 12, "reply_width": 5, "branch": 2, "noise": 0.0, "blunder": 0.0, "budget": 2.2},
+    7: {"depth": 15, "width": 14, "reply_width": 6, "branch": 2, "noise": 0.0, "blunder": 0.0, "budget": 3.4},
+    8: {"depth": 50, "width": 12, "reply_width": 6, "branch": 2, "noise": 0.0, "blunder": 0.0, "budget": 7.0},
 }
 
 
@@ -418,7 +432,7 @@ def _cannon_setup_bonus(state, side, src, dst, piece):
 # ============================================================
 # 候选着法生成与评分
 # ============================================================
-def _score_dest(state, src, dst, typ, piece, enemy_goal=None):
+def _score_dest(state, src, dst, typ, piece, enemy_goal=None, fast=False):
     side = piece["side"]
     enemy = _enemy(side)
     kind = piece["kind"]
@@ -476,12 +490,15 @@ def _score_dest(state, src, dst, typ, piece, enemy_goal=None):
         if used >= 3:
             score -= (used - 2) * 8.0     # 安全区额度将满，避免再钻进去
     if typ == "move":
-        score += _plane_setup_bonus(state, side, src, dst, piece)
+        # 深层搜索节点使用 fast 模式：跳过开销很大的“机场中转收益”重算，
+        # 保留吃子 / 炮台 / 冲旗等关键评分，让 10 / 15 步前瞻能真正跑完。
+        if not fast:
+            score += _plane_setup_bonus(state, side, src, dst, piece)
         score += _cannon_setup_bonus(state, side, src, dst, piece)
     return score
 
 
-def _gen_candidates(state, side, only_from=None, include_stay=True):
+def _gen_candidates(state, side, only_from=None, include_stay=True, fast=False):
     out = []
     if state.phase != "play" or state.winner is not None:
         return out
@@ -519,7 +536,7 @@ def _gen_candidates(state, side, only_from=None, include_stay=True):
             dests = state.legal_dests(node)
             goal = king_enemy if p["kind"] == "BOMB" else flag_enemy
             for dst, typ in dests.items():
-                sc = _score_dest(state, node, dst, typ, p, goal)
+                sc = _score_dest(state, node, dst, typ, p, goal, fast=fast)
                 out.append(({"type": "move", "from": node, "to": dst}, sc, p))
             if state.can_fire(node):
                 out.append(({"type": "fire", "from": node},
@@ -531,7 +548,7 @@ def _gen_candidates(state, side, only_from=None, include_stay=True):
         dests = state.legal_dests(node)
         goal = king_enemy if p["kind"] == "BOMB" else flag_enemy
         for dst, typ in dests.items():
-            sc = _score_dest(state, node, dst, typ, p, goal)
+            sc = _score_dest(state, node, dst, typ, p, goal, fast=fast)
             out.append(({"type": "move", "from": node, "to": dst}, sc, p))
 
         if node in ALL_AIRPORTS and state.can_takeoff(node):
@@ -664,8 +681,8 @@ def _action_tag(state, act):
     return "move"
 
 
-def _shortlist(state, side, width, keep_special=True):
-    cands = _gen_candidates(state, side, only_from=None, include_stay=True)
+def _shortlist(state, side, width, keep_special=True, fast=False):
+    cands = _gen_candidates(state, side, only_from=None, include_stay=True, fast=fast)
     if not cands:
         return []
     ranked = sorted(cands, key=lambda x: x[1], reverse=True)
@@ -725,7 +742,82 @@ def _negamax(state, side, depth, alpha, beta, width, deadline):
     return best
 
 
+def _deep_policy_move(state, side, branch, deadline):
+    """深层前瞻的单步策略：在候选中选一个对当前行棋方评估最好的应手。"""
+    if time.perf_counter() > deadline:
+        raise _SearchTimeout()
+    cands = _shortlist(state, side, branch, keep_special=True, fast=True)
+    if not cands:
+        return None
+    best_val = -INF
+    best_act = cands[0][0]
+    for act, _base, _piece in cands:
+        if time.perf_counter() > deadline:
+            raise _SearchTimeout()
+        st2 = _simulate(state, act)
+        if st2 is None:
+            continue
+        val = _eval_state(st2, side)
+        if val > best_val:
+            best_val = val
+            best_act = act
+    return best_act
+
+
+def _deep_rollout_value(state, root_side, depth, branch, deadline):
+    """沿主变化向前推演 depth 层，返回终点的根方视角评估。"""
+    cur = state
+    for _ in range(depth):
+        if time.perf_counter() > deadline:
+            raise _SearchTimeout()
+        if cur.winner is not None:
+            break
+        act = _deep_policy_move(cur, cur.turn, branch, deadline)
+        if act is None:
+            break
+        nxt = _simulate(cur, act)
+        if nxt is None:
+            break
+        cur = nxt
+    return _eval_state(cur, root_side)
+
+
+def _search_deep_root(state, side, level):
+    """6~8 级：对每个根候选分别向前推演 10 / 15 / 50 步，选根方评估最高的走法。"""
+    cfg = LEVEL_CFG[level]
+    deadline = time.perf_counter() + cfg["budget"]
+    cands = _shortlist(state, side, cfg["width"], keep_special=True)
+    if not cands:
+        return None
+    depth = cfg["depth"]
+    branch = cfg.get("branch", 2)
+    scored = []
+    best_val = -INF
+    best_act = None
+    try:
+        for act, base, _piece in cands:
+            if time.perf_counter() > deadline:
+                break
+            st2 = _simulate(state, act)
+            if st2 is None:
+                continue
+            val = _deep_rollout_value(st2, side, depth, branch, deadline)
+            scored.append((val, act, base))
+            if val > best_val:
+                best_val = val
+                best_act = act
+    except _SearchTimeout:
+        pass
+    if not scored:
+        return cands[0][0]
+    if best_act is not None:
+        return best_act
+    return max(scored, key=lambda x: (x[0], x[2]))[1]
+
+
 def _search_root(state, side, level):
+    if level >= 6:
+        return _search_deep_root(state, side, level)
     cfg = LEVEL_CFG[level]
     deadline = time.perf_counter() + cfg["budget"]
     cands = _shortlist(state, side, cfg["width"], keep_special=True)
@@ -780,7 +872,7 @@ def _search_root(state, side, level):
 # 对外入口
 # ============================================================
 def choose_action(state, level=3):
-    level = max(1, min(5, int(level)))
+    level = max(1, min(8, int(level)))
     if state.phase != "play" or state.winner is not None:
         return {"type": "stay"}
     side = state.turn
@@ -814,14 +906,14 @@ def decide_request(kind, state, side, level=3):
     返回 (accepted: bool, reason: str)。等级越低越随和、越容易同意；
     等级越高越看重局面优势，越不愿意在占优时放弃对局。
     """
-    lv = max(1, min(5, int(level)))
+    lv = max(1, min(8, int(level)))
     if state is None or state.phase != "play" or state.winner is not None:
         return False, "当前不在对局中"
     score = evaluate_position(state, side)
 
     if kind == "draw":
-        # 1 级最随和；5 级只有在明显劣势时才愿意和棋
-        thresholds = {1: 120.0, 2: 45.0, 3: 0.0, 4: -50.0, 5: -100.0}
+        # 1 级最随和；等级越高越不愿在占优时和棋（8 级最看重胜负）
+        thresholds = {1: 120.0, 2: 45.0, 3: 0.0, 4: -50.0, 5: -100.0, 6: -140.0, 7: -180.0, 8: -205.0}
         ok = score <= thresholds[lv]
         if ok:
             return True, "电脑同意和棋。"
@@ -829,15 +921,15 @@ def decide_request(kind, state, side, level=3):
 
     if kind == "restart":
         # 1 级基本都同意；等级越高越不愿在占优时重开
-        thresholds = {1: 1e9, 2: 200.0, 3: 80.0, 4: 0.0, 5: -80.0}
+        thresholds = {1: 1e9, 2: 200.0, 3: 80.0, 4: 0.0, 5: -80.0, 6: -120.0, 7: -160.0, 8: -190.0}
         ok = score <= thresholds[lv]
         if ok:
             return True, "电脑同意重开。"
         return False, "电脑认为自己局面占优，拒绝重开，对局继续。"
 
     if kind == "surrender":
-        # 3~5 级会接受任何认输；低等级在自认为大劣时可能拒绝，继续对弈
-        floors = {1: -120.0, 2: -200.0, 3: -1e9, 4: -1e9, 5: -1e9}
+        # 3~8 级会接受任何认输；低等级在自认为大劣时可能拒绝，继续对弈
+        floors = {1: -120.0, 2: -200.0, 3: -1e9, 4: -1e9, 5: -1e9, 6: -1e9, 7: -1e9, 8: -1e9}
         ok = score >= floors[lv]
         if ok:
             return True, "电脑接受认输。"

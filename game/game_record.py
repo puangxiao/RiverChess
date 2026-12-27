@@ -224,7 +224,7 @@ def record_to_score_text(record):
     lines += [
         "",
         "=" * 36,
-        "由 河岸风云 v1.4.0 生成 · 可在游戏内「棋谱复盘」中回放",
+        "由 河岸风云 v1.4.1 生成 · 可在游戏内「棋谱复盘」中回放",
     ]
     return "\n".join(lines) + "\n"
 
